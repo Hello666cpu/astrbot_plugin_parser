@@ -8,6 +8,8 @@ from re import Match, fullmatch
 from typing import ClassVar
 from urllib.parse import urlencode, urljoin, urlsplit
 
+from curl_cffi.requests import AsyncSession, RequestsError
+
 from ..config import PluginConfig
 from ..downloaders import AiohttpDownloader
 from ..exception import (
@@ -21,7 +23,6 @@ from ..utils.article import article_contents
 from ..utils.comments import html_comment_content, parse_comment_count, parse_comment_id
 from ..utils.cookie import CookieJar
 from ..utils.url import is_trusted_https_url
-from ..utils.webpage import read_page_body
 from .base import BaseParser, handle
 
 _ORIGIN = "https://linux.do/"
@@ -77,6 +78,28 @@ class LinuxDoParser(BaseParser):
         self.downloader = AiohttpDownloader(config, proxy=self.proxy)
         self._resources.push_async_callback(self.downloader.close)
 
+    def _json_headers(self) -> dict[str, str]:
+        headers = {"Accept": "application/json"}
+        user_agent = getattr(self.cfg.parser.linuxdo, "user_agent", "") or ""
+        if user_agent := user_agent.strip():
+            headers["User-Agent"] = user_agent
+        return headers
+
+    async def _get(self, endpoint: str, headers: dict[str, str]):
+        """Fetch a Linux DO JSON endpoint with a browser TLS fingerprint."""
+        try:
+            async with AsyncSession() as session:
+                return await session.get(
+                    endpoint,
+                    headers=headers,
+                    impersonate="chrome",
+                    proxy=self.proxy or None,
+                    timeout=self.cfg.network.common_timeout,
+                    allow_redirects=False,
+                )
+        except RequestsError as exc:
+            raise ContentUnavailableError("Linux DO 请求失败") from exc
+
     @handle(
         "linux.do/t/",
         r"(?<![\w.@/-])https?://linux\.do/t/(?:(?![0-9]+/)[^/\s?#<>\[\]()]+/)?"
@@ -86,26 +109,23 @@ class LinuxDoParser(BaseParser):
         topic_id = searched["id"]
         url = f"{_ORIGIN}t/topic/{topic_id}"
         endpoint = f"{url}.json"
-        headers = {"Accept": "application/json"}
+        headers = self._json_headers()
         if cookie := self.cookies.get_cookie_header_for_url(endpoint):
             headers["Cookie"] = cookie
-        async with self.session.get(
-            endpoint, headers=headers, allow_redirects=False
-        ) as response:
-            if response.headers.get("cf-mitigated") == "challenge":
-                raise VerificationRequiredError("Linux DO 要求完成网页验证")
-            if response.status == 401 or (
-                response.status in (301, 302, 303, 307, 308)
-                and urlsplit(response.headers.get("Location", "")).path == "/login"
-            ):
-                raise LoginRequiredError("该 Linux DO 主题需要有效的登录 Cookie")
-            if response.status in (403, 404, 410):
-                raise ContentUnavailableError("Linux DO 主题不存在或当前账号无权访问")
-            response.raise_for_status()
-            try:
-                topic = json.loads(await read_page_body(response))
-            except ValueError as exc:
-                raise ParseException("Linux DO 返回了无效的主题数据") from exc
+        response = await self._get(endpoint, headers)
+        if response.headers.get("cf-mitigated") == "challenge":
+            raise VerificationRequiredError("Linux DO 要求完成网页验证")
+        if response.status_code == 401 or (
+            response.status_code in (301, 302, 303, 307, 308)
+            and urlsplit(response.headers.get("Location", "")).path == "/login"
+        ):
+            raise LoginRequiredError("该 Linux DO 主题需要有效的登录 Cookie")
+        if response.status_code in (403, 404, 410):
+            raise ContentUnavailableError("Linux DO 主题不存在或当前账号无权访问")
+        try:
+            topic = json.loads(response.text)
+        except (ValueError, RecursionError) as exc:
+            raise ParseException("Linux DO 返回了无效的主题数据") from exc
 
         if (
             not isinstance(topic, dict)
@@ -205,33 +225,31 @@ class LinuxDoParser(BaseParser):
             return []
         query = urlencode({"q": keyword, "page": page})
         endpoint = f"{self.SEARCH_URL}?{query}"
-        headers = {"Accept": "application/json"}
+        headers = self._json_headers()
         if cookie := self._search_cookie_header(endpoint):
             headers["Cookie"] = cookie
-        async with self.session.get(
-            endpoint, headers=headers, allow_redirects=False
-        ) as response:
-            if response.headers.get("cf-mitigated") == "challenge":
-                raise VerificationRequiredError("Linux DO 要求完成网页验证")
-            if response.status == 401 or (
-                response.status in (301, 302, 303, 307, 308)
-                and urlsplit(response.headers.get("Location", "")).path == "/login"
-            ):
-                raise LoginRequiredError("Linux DO 搜索需要有效的登录 Cookie")
-            if response.status == 403:
-                raise ContentUnavailableError("Linux DO 搜索当前不可用")
-            if response.status in (404, 410):
-                raise ContentUnavailableError("Linux DO 搜索不存在或当前账号无权访问")
-            if response.status == 429:
-                raise ContentUnavailableError("Linux DO 搜索请求过于频繁，请稍后再试")
-            if response.status != 200:
-                raise ContentUnavailableError(
-                    f"Linux DO 搜索请求失败（HTTP {response.status}）"
-                )
-            try:
-                payload = json.loads(await read_page_body(response))
-            except (ValueError, RecursionError) as exc:
-                raise ParseException("Linux DO 搜索返回了无效的数据") from exc
+        response = await self._get(endpoint, headers)
+        if response.headers.get("cf-mitigated") == "challenge":
+            raise VerificationRequiredError("Linux DO 要求完成网页验证")
+        if response.status_code == 401 or (
+            response.status_code in (301, 302, 303, 307, 308)
+            and urlsplit(response.headers.get("Location", "")).path == "/login"
+        ):
+            raise LoginRequiredError("Linux DO 搜索需要有效的登录 Cookie")
+        if response.status_code == 403:
+            raise ContentUnavailableError("Linux DO 搜索当前不可用")
+        if response.status_code in (404, 410):
+            raise ContentUnavailableError("Linux DO 搜索不存在或当前账号无权访问")
+        if response.status_code == 429:
+            raise ContentUnavailableError("Linux DO 搜索请求过于频繁，请稍后再试")
+        if response.status_code != 200:
+            raise ContentUnavailableError(
+                f"Linux DO 搜索请求失败（HTTP {response.status_code}）"
+            )
+        try:
+            payload = json.loads(response.text)
+        except (ValueError, RecursionError) as exc:
+            raise ParseException("Linux DO 搜索返回了无效的数据") from exc
         if not isinstance(payload, dict) or not isinstance(
             posts := payload.get("posts"), list
         ):

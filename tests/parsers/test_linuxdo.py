@@ -15,6 +15,8 @@ from data.plugins.astrbot_plugin_parser.core.models import (
 from data.plugins.astrbot_plugin_parser.core.parsers import LinuxDoParser
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, body_text
 
+pytestmark = pytest.mark.usefixtures("curl_http_bridge")
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("limit", [0, 1])

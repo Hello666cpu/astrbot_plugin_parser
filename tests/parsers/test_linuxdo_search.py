@@ -12,6 +12,8 @@ from data.plugins.astrbot_plugin_parser.core.exception import (
 )
 from data.plugins.astrbot_plugin_parser.core.parsers import LinuxDoParser
 
+pytestmark = pytest.mark.usefixtures("curl_http_bridge")
+
 
 def _search_payload(prefix: int, size: int = 50) -> str:
     posts = [
@@ -220,11 +222,11 @@ async def test_linuxdo_search_handles_empty_results_and_invalid_arguments(
     http.get.side_effect = [body_response(empty), body_response(empty)]
 
     assert await parser.search("none") == []
-    http.get.assert_called_once_with(
-        "https://linux.do/search.json?q=none&page=1",
-        headers={"Accept": "application/json"},
-        allow_redirects=False,
-    )
+    http.get.assert_called_once()
+    assert http.get.call_args.args[0] == "https://linux.do/search.json?q=none&page=1"
+    assert http.get.call_args.kwargs["headers"] == {"Accept": "application/json"}
+    assert http.get.call_args.kwargs["allow_redirects"] is False
+    assert http.get.call_args.kwargs["impersonate"] == "chrome"
 
     http.get.reset_mock()
     http.get.side_effect = [body_response(empty)]
@@ -305,6 +307,52 @@ async def test_linuxdo_search_excludes_private_and_invisible_topics(
         "Cookie": "cf_clearance=cf-test; cf_chl_2=challenge-token",
     }
     assert [item.source_id for item in results] == ["2103"]
+
+
+@pytest.mark.asyncio
+async def test_linuxdo_requests_forward_configured_user_agent(
+    make_parser, http, body_response
+):
+    user_agent = "Mozilla/5.0 LinuxDOBrowser/1.0"
+    parser = make_parser(
+        LinuxDoParser,
+        cookies="cf_clearance=cf-test; _t=account-session",
+        user_agent=user_agent,
+    )
+    http.get.side_effect = [
+        body_response(json.dumps({"posts": [], "topics": []})),
+        body_response(
+            json.dumps(
+                {
+                    "id": 3435414,
+                    "title": "Topic",
+                    "posts_count": 1,
+                    "post_stream": {
+                        "posts": [
+                            {
+                                "post_number": 1,
+                                "cooked": "<p>Body</p>",
+                            }
+                        ]
+                    },
+                }
+            )
+        ),
+    ]
+
+    assert await parser.search("python") == []
+    assert http.get.call_args.kwargs["headers"] == {
+        "Accept": "application/json",
+        "User-Agent": user_agent,
+        "Cookie": "cf_clearance=cf-test",
+    }
+
+    await parser.parse(*parser.search_url("https://linux.do/t/topic/3435414"))
+    assert http.get.call_args.kwargs["headers"] == {
+        "Accept": "application/json",
+        "User-Agent": user_agent,
+        "Cookie": "cf_clearance=cf-test; _t=account-session",
+    }
 
 
 @pytest.mark.asyncio

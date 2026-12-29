@@ -111,6 +111,7 @@ class ParserItem(ConfigNode):
     enable: bool
     use_proxy: bool
     cookies: str | None
+    user_agent: str | None
     use_original_image: bool | None
     video_codec_list: list | None
     video_quality: str | None
