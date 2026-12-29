@@ -12,19 +12,14 @@ from data.plugins.astrbot_plugin_parser.core.login.base import (
     PlatformUser,
     PlatformVerificationRequired,
 )
-from data.plugins.astrbot_plugin_parser.core.login.base import (
-    LoginPollState,
-    PlatformCredentialsRejected,
-    PlatformLoginError,
-    PlatformUser,
-    PlatformVerificationRequired,
-)
 from data.plugins.astrbot_plugin_parser.core.login.qr import QRLogin
 from data.plugins.astrbot_plugin_parser.core.parsers.kuaishou import (
     KuaiShouParser,
     sign as kuaishou_sign,
 )
 from data.plugins.astrbot_plugin_parser.core.parsers.kuaishou.login import (
+    KuaishouCredentialsRejected,
+    KuaishouLogin,
     KuaishouLoginProvider,
     KuaishouLoginSigner,
 )
@@ -242,7 +237,7 @@ def test_kuaishou_login_signer_matches_protocol_vectors(monkeypatch):
 def test_parser_exposes_qr_login(make_parser):
     parser = make_parser(KuaiShouParser)
     assert parser.login_flow.__func__ is QRLogin.run
-    assert parser.check_login.__func__ is QRLogin.check
+    assert parser.check_login.__func__ is KuaishouLogin.check
 
 
 @pytest.mark.asyncio
@@ -313,7 +308,7 @@ async def test_kuaishou_login_check_rejects_unauthorized(
     make_parser, monkeypatch
 ):
     async def fake_post_json(self, *args, **kwargs):
-        raise PlatformCredentialsRejected("rejected")
+        raise KuaishouCredentialsRejected("rejected")
 
     monkeypatch.setattr(KuaishouLoginProvider, "_post_json", fake_post_json)
     parser = make_parser(KuaiShouParser)
@@ -620,7 +615,7 @@ async def test_kuaishou_get_current_user_rejects_unauthorized(
         provider = KuaishouLoginProvider(
             make_parser_config("kuaishou"), client=client
         )
-        with pytest.raises(PlatformCredentialsRejected):
+        with pytest.raises(KuaishouCredentialsRejected):
             await provider.get_current_user(f"{SITE_ST}=invalid")
 
 
@@ -648,7 +643,7 @@ async def test_kuaishou_get_current_user_rejects_anonymous(
         provider = KuaishouLoginProvider(
             make_parser_config("kuaishou"), client=client
         )
-        with pytest.raises(PlatformCredentialsRejected):
+        with pytest.raises(KuaishouCredentialsRejected):
             await provider.get_current_user(f"{SITE_ST}=invalid")
 
 

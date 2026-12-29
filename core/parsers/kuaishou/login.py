@@ -7,6 +7,7 @@ import binascii
 import json
 import re
 import time
+from contextlib import aclosing
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import httpx
@@ -15,7 +16,6 @@ from ...config import PluginConfig
 from ...login.base import (
     LoginPollResult,
     LoginPollState,
-    PlatformCredentialsRejected,
     PlatformLoginError,
     PlatformUser,
     PlatformVerificationRequired,
@@ -23,6 +23,7 @@ from ...login.base import (
     QRLoginProvider,
     read_login_response_body,
 )
+from ...login.qr import QRLogin
 from ...utils.cookie import (
     cookie_header_from_jar,
     is_safe_cookie_value,
@@ -30,6 +31,10 @@ from ...utils.cookie import (
 )
 from ...utils.url import host_matches, is_trusted_https_url
 from .sign import KuaishouLoginSigner
+
+
+class KuaishouCredentialsRejected(PlatformLoginError):
+    """Indicate that Kuaishou explicitly rejected the supplied credentials."""
 
 
 class KuaishouLoginProvider(QRLoginProvider):
@@ -292,7 +297,7 @@ class KuaishouLoginProvider(QRLoginProvider):
             The current account when the session is valid, otherwise ``None``.
 
         Raises:
-            PlatformCredentialsRejected: The platform explicitly rejected the
+            KuaishouCredentialsRejected: The platform explicitly rejected the
                 credentials or returned an anonymous account.
         """
         body = json.dumps(
@@ -326,7 +331,7 @@ class KuaishouLoginProvider(QRLoginProvider):
             return None
         user = data.get("userInfo")
         if user is None:
-            raise PlatformCredentialsRejected("快手登录凭据无效。")
+            raise KuaishouCredentialsRejected("快手登录凭据无效。")
         if not isinstance(user, dict):
             return None
         user_id = str(
@@ -334,7 +339,7 @@ class KuaishouLoginProvider(QRLoginProvider):
         ).strip()
         display_name = str(user.get("name") or "").strip()
         if not user_id and not display_name:
-            raise PlatformCredentialsRejected("快手登录凭据无效。")
+            raise KuaishouCredentialsRejected("快手登录凭据无效。")
         return PlatformUser(user_id=user_id, display_name=display_name)
 
     async def _complete_login(self, qr_token: str) -> str:
@@ -556,7 +561,7 @@ class KuaishouLoginProvider(QRLoginProvider):
                     raise PlatformLoginError("快手登录服务返回了不安全的重定向。")
                 if response.status_code == 401:
                     # Kuaishou explicitly rejected the credentials.
-                    raise PlatformCredentialsRejected("快手登录凭据无效。")
+                    raise KuaishouCredentialsRejected("快手登录凭据无效。")
                 if response.status_code >= 400:
                     raise PlatformLoginError(
                         f"快手登录服务返回 HTTP {response.status_code}。"
@@ -752,3 +757,37 @@ class KuaishouLoginProvider(QRLoginProvider):
             (parsed.hostname or "").lower() == "www.kuaishou.com"
             and parsed.path == "/rest/infra/sts"
         )
+
+
+class KuaishouLogin(QRLogin):
+    """Keep Kuaishou's credential check separate from the shared three-state flow."""
+
+    async def check(self, raw: str) -> bool | None:
+        """Check Kuaishou cookies without changing the shared QR login behavior.
+
+        Args:
+            raw: Configured Cookie header or Netscape cookie text.
+
+        Returns:
+            True for a verified account, False for missing or explicitly
+            rejected credentials, or None when the result is inconclusive.
+        """
+        cookies = dict(parse_cookie_config(raw))
+        if any(
+            not is_safe_cookie_value(cookies.get(name))
+            for name in self._provider_type.required_cookies
+        ):
+            return False
+        if not cookies or not all(
+            is_safe_cookie_value(value) for value in cookies.values()
+        ):
+            return False
+        header = "; ".join(f"{name}={value}" for name, value in cookies.items())
+        try:
+            async with aclosing(self._provider_type(self._config)) as provider:
+                user = await provider.get_current_user(header)
+        except KuaishouCredentialsRejected:
+            return False
+        except httpx.HTTPStatusError as exc:
+            return False if exc.response.status_code == 401 else None
+        return True if user is not None else None
