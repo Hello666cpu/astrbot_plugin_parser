@@ -234,6 +234,8 @@ async def test_numbered_selection_expires_without_recalling_menu(chat_search):
         ("youtube搜索", "youtube"),
         ("V2EX搜索", "v2ex"),
         ("v2ex搜索", "v2ex"),
+        ("LinuxDO搜索", "linuxdo"),
+        ("linuxdo搜索", "linuxdo"),
         ("今日头条搜索", "toutiao"),
         ("QQ空间搜索", "qzone"),
     ],

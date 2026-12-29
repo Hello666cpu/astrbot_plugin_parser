@@ -48,7 +48,7 @@ _✨ 万能解析 ✨_
 | 虎扑 | ✅ | ✅ | ✅ | ✅ | — | |
 | CSDN | 🚫 | ✅ | ✅ | ✅ | — | 仅展示一级评论 |
 | 博客园 | ✅ | ✅ | ❌ | ❌ | — |  |
-| LinuxDO | 🚫 | ✅* | ✅* | ❌ | 🚫 | 首帖和随主题返回的跟帖 |
+| LinuxDO | 🚫 | ✅* | ✅* | ✅ | 🚫 | 首帖和随主题返回的跟帖；搜索公开主题，触发网页验证时需填写 Cookie |
 | GitHub | 🚫 | ✅ | ✅ | ✅ | — | 公开仓库、Issue、PR 和 Discussions |
 | Gitee | 🚫 | ✅ | ✅ | ✅ | — | 公开仓库、Issue 和 Pull Request |
 | GitLab | 🚫 | ✅ | ✅ | ✅ | — | GitLab.com 公开项目、Issue 和 Merge Request |

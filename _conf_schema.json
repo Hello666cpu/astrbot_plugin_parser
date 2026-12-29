@@ -1237,7 +1237,7 @@
                     },
                     "cookies": {
                         "description": "Cookies",
-                        "hint": "需要登录时，填写自己的 Linux DO 会话 Cookie。",
+                        "hint": "需要登录或触发网页验证时，填写自己的 Linux DO 会话 Cookie（含 cf_clearance）。",
                         "type": "text",
                         "default": ""
                     }

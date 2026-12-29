@@ -1,11 +1,12 @@
-"""Parse a Linux DO topic and its available replies."""
+"""Parse Linux DO topics and search public topics through Discourse JSON."""
 
 import json
 from contextlib import suppress
-from datetime import datetime
-from re import Match
+from datetime import UTC, datetime
+from html import unescape
+from re import Match, fullmatch
 from typing import ClassVar
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 
 from ..config import PluginConfig
 from ..downloaders import AiohttpDownloader
@@ -27,10 +28,47 @@ _ORIGIN = "https://linux.do/"
 _MEDIA_DOMAINS = ("linux.do", "ldstatic.com")
 
 
+def _clean_text(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    return " ".join(unescape(value).split())
+
+
+def _topic_id(value: object) -> str | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        value = str(value)
+    if not isinstance(value, str):
+        return None
+    topic_id = value.strip()
+    return topic_id if fullmatch(r"[1-9][0-9]{0,18}", topic_id) else None
+
+
+def _parse_timestamp(value: object) -> int | None:
+    if not isinstance(value, str) or not (text := value.strip()):
+        return None
+    if text.endswith(("Z", "z")):
+        text = f"{text[:-1]}+00:00"
+    try:
+        created = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    with suppress(OverflowError, OSError):
+        return int(created.timestamp())
+    return None
+
+
 class LinuxDoParser(BaseParser):
-    """Read the first post of a Linux DO topic through its Discourse JSON endpoint."""
+    """Read Linux DO topics and search public topics through Discourse JSON."""
 
     platform: ClassVar[Platform] = Platform("linuxdo", "LinuxDO")
+    SEARCH_URL: ClassVar[str] = f"{_ORIGIN}search.json"
+    SEARCH_PAGE_SIZE: ClassVar[int] = 50
+    MAX_SEARCH_PAGE: ClassVar[int] = 10
+    MAX_SUMMARY_LENGTH: ClassVar[int] = 200
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
@@ -135,6 +173,134 @@ class LinuxDoParser(BaseParser):
             comments=comments,
             comment_count=max(0, total - 1) if total is not None else None,
         )
+
+    async def search(
+        self, keyword: str, *, page: int = 1, count: int = 10
+    ) -> list[Post]:
+        """Search public Linux DO topics through the Discourse search endpoint.
+
+        Args:
+            keyword: Search phrase.
+            page: One-based API page; Discourse returns a fixed 50 items per page.
+            count: Requested batch size; fixed-page results are not trimmed.
+
+        Returns:
+            Topic candidates in Discourse search order.
+
+        Raises:
+            LoginRequiredError: Linux DO requires a valid session Cookie.
+            VerificationRequiredError: Linux DO requires browser verification.
+            ContentUnavailableError: The search request failed or is unavailable.
+            ParseException: The search response is invalid.
+        """
+        keyword = keyword.strip()
+        if not keyword or count <= 0:
+            return []
+        page = max(page, 1)
+        if page > self.MAX_SEARCH_PAGE:
+            return []
+        query = urlencode({"q": keyword, "page": page})
+        endpoint = f"{self.SEARCH_URL}?{query}"
+        headers = {"Accept": "application/json"}
+        if cookie := self.cookies.get_cookie_header_for_url(endpoint):
+            headers["Cookie"] = cookie
+        async with self.session.get(
+            endpoint, headers=headers, allow_redirects=False
+        ) as response:
+            if response.headers.get("cf-mitigated") == "challenge":
+                raise VerificationRequiredError("Linux DO 要求完成网页验证")
+            if response.status == 401 or (
+                response.status in (301, 302, 303, 307, 308)
+                and urlsplit(response.headers.get("Location", "")).path == "/login"
+            ):
+                raise LoginRequiredError("Linux DO 搜索需要有效的登录 Cookie")
+            if response.status == 403:
+                raise ContentUnavailableError("Linux DO 搜索当前不可用")
+            if response.status in (404, 410):
+                raise ContentUnavailableError("Linux DO 搜索不存在或当前账号无权访问")
+            if response.status == 429:
+                raise ContentUnavailableError("Linux DO 搜索请求过于频繁，请稍后再试")
+            if response.status != 200:
+                raise ContentUnavailableError(
+                    f"Linux DO 搜索请求失败（HTTP {response.status}）"
+                )
+            try:
+                payload = json.loads(await read_page_body(response))
+            except (ValueError, RecursionError) as exc:
+                raise ParseException("Linux DO 搜索返回了无效的数据") from exc
+        if not isinstance(payload, dict) or not isinstance(
+            posts := payload.get("posts"), list
+        ):
+            raise ParseException("Linux DO 搜索返回了无效的数据")
+        if not posts:
+            return []
+        if not isinstance(topics := payload.get("topics"), list):
+            raise ParseException("Linux DO 搜索返回了无效的数据")
+        topics_by_id: dict[str, dict] = {}
+        for topic in topics:
+            if not isinstance(topic, dict):
+                continue
+            if (topic_id := _topic_id(topic.get("id"))) is not None:
+                topics_by_id.setdefault(topic_id, topic)
+        results: list[Post] = []
+        seen: set[str] = set()
+        for post in posts:
+            if not isinstance(post, dict):
+                continue
+            topic_id = _topic_id(post.get("topic_id"))
+            if topic_id is None or topic_id in seen:
+                continue
+            topic = topics_by_id.get(topic_id)
+            if topic is None:
+                continue
+            title = _clean_text(topic.get("title")) or _clean_text(
+                topic.get("fancy_title")
+            )
+            if not title:
+                continue
+            url = f"{_ORIGIN}t/topic/{topic_id}"
+            summary = _clean_text(post.get("blurb"))
+            if summary == title:
+                summary = ""
+            elif len(summary) > self.MAX_SUMMARY_LENGTH:
+                summary = summary[: self.MAX_SUMMARY_LENGTH].rstrip() + "…"
+            timestamp = _parse_timestamp(post.get("created_at"))
+            if timestamp is None:
+                timestamp = _parse_timestamp(topic.get("created_at"))
+            total = parse_comment_count(topic.get("posts_count"))
+            results.append(
+                Post(
+                    platform=self.platform,
+                    contents=None,
+                    source_id=topic_id,
+                    url=url,
+                    title=title,
+                    summary=summary,
+                    cover=None,
+                    author=self._search_author(post, url),
+                    timestamp=timestamp,
+                    updated_at=_parse_timestamp(topic.get("last_posted_at")),
+                    comment_count=max(0, total - 1) if total is not None else None,
+                )
+            )
+            seen.add(topic_id)
+        return results
+
+    def _search_author(self, post: dict, url: str) -> Author | None:
+        name = _clean_text(
+            post.get("display_username") or post.get("name") or post.get("username")
+        )
+        if not name:
+            return None
+        avatar = None
+        template = post.get("avatar_template")
+        if isinstance(template, str) and template:
+            avatar_url = urljoin(_ORIGIN, template.replace("{size}", "288"))
+            if is_trusted_https_url(avatar_url, _MEDIA_DOMAINS):
+                avatar = self.downloader.download(
+                    avatar_url, default_suffix=".jpg", headers={"Referer": url}
+                )
+        return Author(name, avatar=avatar)
 
     def _read_reply(self, reply: dict, html: str, url: str) -> Comment | None:
         contents = html_comment_content(html, url, _MEDIA_DOMAINS, self.downloader)
