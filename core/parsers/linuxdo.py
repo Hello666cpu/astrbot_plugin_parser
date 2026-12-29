@@ -26,6 +26,7 @@ from .base import BaseParser, handle
 
 _ORIGIN = "https://linux.do/"
 _MEDIA_DOMAINS = ("linux.do", "ldstatic.com")
+_SEARCH_COOKIE_NAMES = frozenset({"cf_clearance", "__cf_bm"})
 
 
 def _clean_text(value: object) -> str:
@@ -179,6 +180,9 @@ class LinuxDoParser(BaseParser):
     ) -> list[Post]:
         """Search public Linux DO topics through the Discourse search endpoint.
 
+        Only Cloudflare verification cookies are forwarded so the request stays
+        anonymous and cannot expose account-visible private topics.
+
         Args:
             keyword: Search phrase.
             page: One-based API page; Discourse returns a fixed 50 items per page.
@@ -202,7 +206,7 @@ class LinuxDoParser(BaseParser):
         query = urlencode({"q": keyword, "page": page})
         endpoint = f"{self.SEARCH_URL}?{query}"
         headers = {"Accept": "application/json"}
-        if cookie := self.cookies.get_cookie_header_for_url(endpoint):
+        if cookie := self._search_cookie_header(endpoint):
             headers["Cookie"] = cookie
         async with self.session.get(
             endpoint, headers=headers, allow_redirects=False
@@ -239,6 +243,10 @@ class LinuxDoParser(BaseParser):
         topics_by_id: dict[str, dict] = {}
         for topic in topics:
             if not isinstance(topic, dict):
+                continue
+            if topic.get("archetype") == "private_message":
+                continue
+            if topic.get("visible") is False:
                 continue
             if (topic_id := _topic_id(topic.get("id"))) is not None:
                 topics_by_id.setdefault(topic_id, topic)
@@ -285,6 +293,21 @@ class LinuxDoParser(BaseParser):
             )
             seen.add(topic_id)
         return results
+
+    def _search_cookie_header(self, endpoint: str) -> str:
+        parsed = urlsplit(endpoint)
+        if not parsed.hostname:
+            return ""
+        cookies = self.cookies.get(
+            parsed.path or "/",
+            secure=parsed.scheme == "https",
+            domain=parsed.hostname,
+        )
+        return "; ".join(
+            f"{name}={value}"
+            for name, value in cookies.items()
+            if name in _SEARCH_COOKIE_NAMES or name.startswith("cf_chl_")
+        )
 
     def _search_author(self, post: dict, url: str) -> Author | None:
         name = _clean_text(

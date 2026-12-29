@@ -88,6 +88,11 @@ async def wait_for_registration(reply):
             await asyncio.sleep(0)
 
 
+def test_llm_search_media_advertises_linuxdo_platform():
+    doc = parser_main.ParserPlugin.llm_search_media.__doc__ or ""
+    assert "linuxdo" in doc
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sent", [True, False])
 async def test_numbered_selection_claims_before_stopping_waiter(chat_search, sent):

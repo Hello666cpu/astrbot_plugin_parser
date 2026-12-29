@@ -519,8 +519,8 @@ class ParserPlugin(Star):
             platform(string): Optional platform ID or display name, matched
                 case-insensitively. Supported IDs are acfun, allcpp, bilibili,
                 csdn, douban, douyin, gitee, github, gitlab, hupu, kuaishou,
-                lofter, miyoushe, nga, pixiv, qqchannel, qzone, steam, taptap,
-                wallpaper, and weibo.
+                linuxdo, lofter, miyoushe, nga, pixiv, qqchannel, qzone, steam,
+                taptap, wallpaper, and weibo.
                 Only enabled platforms can be searched. When omitted, searches
                 enabled platforms in configured order and returns the first
                 non-empty batch.

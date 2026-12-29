@@ -30,6 +30,8 @@ def _search_payload(prefix: int, size: int = 50) -> str:
             "title": f"Topic {prefix + index}",
             "created_at": "2026-01-01T00:00:00Z",
             "posts_count": 1,
+            "archetype": "regular",
+            "visible": True,
         }
         for index in range(size)
     ]
@@ -40,7 +42,13 @@ def _search_payload(prefix: int, size: int = 50) -> str:
 async def test_linuxdo_search_normalizes_topics_and_deduplicates(
     make_parser, http, body_response, downloader
 ):
-    parser = make_parser(LinuxDoParser, cookies="_t=test-session")
+    parser = make_parser(
+        LinuxDoParser,
+        cookies=(
+            "_t=test-session; _forum_session=forum-session; "
+            "cf_clearance=cf-test; __cf_bm=bm-test"
+        ),
+    )
     http.get.side_effect = [
         body_response(
             json.dumps(
@@ -116,7 +124,7 @@ async def test_linuxdo_search_normalizes_topics_and_deduplicates(
     )
     assert http.get.call_args.kwargs["headers"] == {
         "Accept": "application/json",
-        "Cookie": "_t=test-session",
+        "Cookie": "cf_clearance=cf-test; __cf_bm=bm-test",
     }
     assert http.get.call_args.kwargs["allow_redirects"] is False
 
@@ -246,6 +254,57 @@ async def test_linuxdo_search_keeps_fixed_api_page_candidates(
     assert http.get.call_args.args[0] == (
         "https://linux.do/search.json?q=python&page=1"
     )
+
+
+@pytest.mark.asyncio
+async def test_linuxdo_search_excludes_private_and_invisible_topics(
+    make_parser, http, body_response
+):
+    parser = make_parser(
+        LinuxDoParser,
+        cookies=(
+            "_t=test-session; _forum_session=forum-session; "
+            "cf_clearance=cf-test; cf_chl_2=challenge-token"
+        ),
+    )
+    payload = json.dumps(
+        {
+            "posts": [
+                {"topic_id": 2101, "username": "private-message"},
+                {"topic_id": 2102, "username": "invisible"},
+                {"topic_id": 2103, "username": "public"},
+            ],
+            "topics": [
+                {
+                    "id": 2101,
+                    "title": "Private message topic",
+                    "archetype": "private_message",
+                    "visible": True,
+                },
+                {
+                    "id": 2102,
+                    "title": "Invisible topic",
+                    "archetype": "regular",
+                    "visible": False,
+                },
+                {
+                    "id": 2103,
+                    "title": "Public topic",
+                    "archetype": "regular",
+                    "visible": True,
+                },
+            ],
+        }
+    )
+    http.get.side_effect = [body_response(payload)]
+
+    results = await parser.search("secret")
+
+    assert http.get.call_args.kwargs["headers"] == {
+        "Accept": "application/json",
+        "Cookie": "cf_clearance=cf-test; cf_chl_2=challenge-token",
+    }
+    assert [item.source_id for item in results] == ["2103"]
 
 
 @pytest.mark.asyncio

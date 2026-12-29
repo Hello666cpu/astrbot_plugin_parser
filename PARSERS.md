@@ -297,7 +297,7 @@ WebUI 按页码续载公开一级评论。
 
 Discourse 主题首帖和随主题返回的跟帖。首帖 HTML 转成 Markdown，保留引用、代码块、表格和 HTTP(S) 链接。部分内容会报告登录或验证要求。
 
-支持 `LinuxDO搜索 <关键词>` 搜索公开主题：读取 Discourse `/search.json` 固定每页 50 条的结果（接口最多 10 页），按接口页码返回去重后的整页有效候选，候选提供标题、摘要、作者头像、发布时间和回复数，链接统一为 `https://linux.do/t/topic/{topic_id}` 并复用主题解析。搜索接口无需账号登录；触发 Cloudflare 网页验证或登录要求时，分别提示完成验证或在平台配置中填写有效 Cookie（含 `cf_clearance`）。
+支持 `LinuxDO搜索 <关键词>` 搜索公开主题：读取 Discourse `/search.json` 固定每页 50 条的结果（接口最多 10 页），按接口页码返回去重后的整页有效候选，候选提供标题、摘要、作者头像、发布时间和回复数，链接统一为 `https://linux.do/t/topic/{topic_id}` 并复用主题解析。搜索接口无需账号登录；触发 Cloudflare 网页验证或登录要求时，分别提示完成验证或在平台配置中填写有效 Cookie（含 `cf_clearance`）。搜索请求只携带 Cloudflare 验证相关 Cookie，不发送账号会话 Cookie，并过滤 `private_message` 与不可见主题，仅返回公开主题。
 
 实现见 [linuxdo.py](core/parsers/linuxdo.py)。测试见 [解析](tests/parsers/test_linuxdo.py)、[搜索](tests/parsers/test_linuxdo_search.py)。
 

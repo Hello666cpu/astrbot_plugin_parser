@@ -1237,7 +1237,7 @@
                     },
                     "cookies": {
                         "description": "Cookies",
-                        "hint": "需要登录或触发网页验证时，填写自己的 Linux DO 会话 Cookie（含 cf_clearance）。",
+                        "hint": "需要登录或触发网页验证时，填写自己的 Linux DO 会话 Cookie（含 cf_clearance）。搜索仅使用其中的 Cloudflare 验证 Cookie 以保持匿名，不发送账号登录态。",
                         "type": "text",
                         "default": ""
                     }
