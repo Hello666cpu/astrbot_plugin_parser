@@ -168,7 +168,7 @@ async def test_linuxdo_search_normalizes_topics_and_deduplicates(
     assert third.comment_count is None
 
     downloader.download.assert_called_once_with(
-        "https://linux.do/user_avatar/linux.do/alice/288/1_2.png",
+        "https://cdn.ldstatic.com/user_avatar/linux.do/alice/288/1_2.png",
         default_suffix=".jpg",
         headers={"Referer": "https://linux.do/t/topic/1001"},
     )
@@ -416,9 +416,9 @@ async def test_linuxdo_search_reports_request_errors(
     parser = make_parser(LinuxDoParser)
     parser.FINGERPRINT_RETRY_DELAY = 0
     if headers.get("cf-mitigated") == "challenge":
-        replies = [
-            response(status=status, headers=headers)
-        ] * (parser.MAX_FETCH_ATTEMPTS * 2)
+        replies = [response(status=status, headers=headers)] * (
+            parser.MAX_FETCH_ATTEMPTS * 2
+        )
     else:
         replies = [response(status=status, headers=headers)]
     http.get.side_effect = replies
@@ -509,9 +509,7 @@ async def test_linuxdo_search_stops_later_pages_after_query_fallback(
 def test_linuxdo_impersonations_filter_unsupported_browsers(make_parser):
     parser = make_parser(LinuxDoParser)
     parser.FINGERPRINTS = ("not-a-real-browser", *parser.FINGERPRINTS)
-    supported = {
-        item.value for item in BrowserType if isinstance(item.value, str)
-    }
+    supported = {item.value for item in BrowserType if isinstance(item.value, str)}
 
     candidates = parser._impersonations()
 

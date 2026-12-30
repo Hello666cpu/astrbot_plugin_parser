@@ -22,7 +22,7 @@ from ..exception import (
     ParseException,
     VerificationRequiredError,
 )
-from ..models import Author, Comment, Platform, Post
+from ..models import Author, Comment, MediaSource, Platform, Post
 from ..utils.article import article_contents
 from ..utils.comments import html_comment_content, parse_comment_count, parse_comment_id
 from ..utils.cookie import CookieJar
@@ -30,6 +30,7 @@ from ..utils.url import is_trusted_https_url
 from .base import BaseParser, handle
 
 _ORIGIN = "https://linux.do/"
+_AVATAR_CDN_HOST = "cdn.ldstatic.com"
 _MEDIA_DOMAINS = ("linux.do", "ldstatic.com")
 _SEARCH_COOKIE_NAMES = frozenset({"cf_clearance", "__cf_bm"})
 
@@ -112,14 +113,17 @@ class LinuxDoParser(BaseParser):
 
     def _impersonations(self) -> tuple[str, ...]:
         """Return browser fingerprints supported by the installed curl_cffi."""
-        supported = {
-            item.value for item in BrowserType if isinstance(item.value, str)
-        }
+        supported = {item.value for item in BrowserType if isinstance(item.value, str)}
         candidates: list[str] = []
         for name in self.FINGERPRINTS:
             if name in supported and name not in candidates:
                 candidates.append(name)
-        for attr in ("DEFAULT_CHROME", "DEFAULT_SAFARI", "DEFAULT_FIREFOX", "DEFAULT_EDGE"):
+        for attr in (
+            "DEFAULT_CHROME",
+            "DEFAULT_SAFARI",
+            "DEFAULT_FIREFOX",
+            "DEFAULT_EDGE",
+        ):
             value = getattr(cffi_impersonate, attr, None)
             value = getattr(value, "value", value)
             if (
@@ -217,17 +221,8 @@ class LinuxDoParser(BaseParser):
         )
         title = topic.get("title") or ""
         name = post.get("display_username") or post.get("name") or post.get("username")
-        avatar_template = post.get("avatar_template") or ""
-        avatar = urljoin(url, avatar_template.replace("{size}", "288"))
         author = (
-            Author(
-                name,
-                avatar=self.downloader.download(
-                    avatar, default_suffix=".jpg", headers={"Referer": url}
-                )
-                if avatar_template and is_trusted_https_url(avatar, _MEDIA_DOMAINS)
-                else None,
-            )
+            Author(name, avatar=self._avatar(post.get("avatar_template"), url))
             if name
             else None
         )
@@ -300,7 +295,9 @@ class LinuxDoParser(BaseParser):
         response = await self._get(endpoint, headers)
         fallback_used = False
         if self._is_cf_challenge(response) and page == 1:
-            fallback_endpoint = f"{self.SEARCH_FALLBACK_URL}?{urlencode({'term': keyword})}"
+            fallback_endpoint = (
+                f"{self.SEARCH_FALLBACK_URL}?{urlencode({'term': keyword})}"
+            )
             response = await self._get(fallback_endpoint, headers)
             fallback_used = True
         if response.headers.get("cf-mitigated") == "challenge":
@@ -415,15 +412,28 @@ class LinuxDoParser(BaseParser):
         )
         if not name:
             return None
-        avatar = None
-        template = post.get("avatar_template")
-        if isinstance(template, str) and template:
-            avatar_url = urljoin(_ORIGIN, template.replace("{size}", "288"))
-            if is_trusted_https_url(avatar_url, _MEDIA_DOMAINS):
-                avatar = self.downloader.download(
-                    avatar_url, default_suffix=".jpg", headers={"Referer": url}
-                )
-        return Author(name, avatar=avatar)
+        return Author(
+            name,
+            avatar=self._avatar(post.get("avatar_template"), url, base_url=_ORIGIN),
+        )
+
+    def _avatar(
+        self, template: object, referer: str, *, base_url: str | None = None
+    ) -> MediaSource | None:
+        if not isinstance(template, str) or not template.strip():
+            return None
+        try:
+            url = urljoin(base_url or referer, template.replace("{size}", "288"))
+        except ValueError:
+            return None
+        if not is_trusted_https_url(url, _MEDIA_DOMAINS):
+            return None
+        parsed = urlsplit(url)
+        if parsed.hostname == "linux.do" and parsed.path.startswith("/user_avatar/"):
+            url = parsed._replace(netloc=_AVATAR_CDN_HOST).geturl()
+        return self.downloader.download(
+            url, default_suffix=".jpg", headers={"Referer": referer}
+        )
 
     def _read_reply(self, reply: dict, html: str, url: str) -> Comment | None:
         contents = html_comment_content(html, url, _MEDIA_DOMAINS, self.downloader)
@@ -439,6 +449,7 @@ class LinuxDoParser(BaseParser):
         return Comment(
             source_id=parse_comment_id(reply.get("id")),
             author=name if isinstance(name, str) else "",
+            avatar=self._avatar(reply.get("avatar_template"), url),
             contents=contents,
             timestamp=timestamp,
             like_count=parse_comment_count(reply.get("reaction_users_count")),

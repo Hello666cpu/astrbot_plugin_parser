@@ -3,8 +3,8 @@
 import json
 
 import pytest
-
 from curl_cffi.requests import RequestsError
+
 from data.plugins.astrbot_plugin_parser.core.exception import (
     ContentUnavailableError,
     LoginRequiredError,
@@ -42,12 +42,17 @@ async def test_linuxdo_selects_main_post_and_scopes_cookie(
                                 "post_number": 2,
                                 "cooked": '<p><a href="/guides/reply">Reply</a></p>',
                                 "username": "Reader",
+                                "avatar_template": (
+                                    "//cdn.ldstatic.com/user_avatar/linux.do/reader/{size}/2_2.png"
+                                ),
                             },
                             {
                                 "post_number": 1,
                                 "created_at": "2026-01-01T00:00:00Z",
                                 "display_username": "Member",
-                                "avatar_template": "/avatar/{size}.png",
+                                "avatar_template": (
+                                    "/user_avatar/linux.do/member/{size}/1_2.png"
+                                ),
                                 "cooked": (
                                     '<p><a href="#reply">Main post</a></p>'
                                     '<pre><code class="language-python">'
@@ -55,7 +60,11 @@ async def test_linuxdo_selects_main_post_and_scopes_cookie(
                                     '<img src="/uploads/image.jpg">'
                                 ),
                             },
-                            {"post_number": 3, "cooked": "<p>Another reply</p>"},
+                            {
+                                "post_number": 3,
+                                "cooked": "<p>Another reply</p>",
+                                "avatar_template": "https://example.com/avatar/{size}.png",
+                            },
                         ]
                     },
                 }
@@ -76,6 +85,21 @@ async def test_linuxdo_selects_main_post_and_scopes_cookie(
     assert result.comment_count == 4
     assert [item.text for item in result.comments] == ["Reply", "Another reply"]
     assert result.comments[0].author == "Reader"
+    assert result.author.avatar is not None
+    assert result.comments[0].avatar is not None
+    assert result.comments[1].avatar is None
+    assert {
+        call.args[0]
+        for call in downloader.download.call_args_list
+        if call.kwargs.get("default_suffix") == ".jpg"
+    } >= {
+        "https://cdn.ldstatic.com/user_avatar/linux.do/member/288/1_2.png",
+        "https://cdn.ldstatic.com/user_avatar/linux.do/reader/288/2_2.png",
+    }
+    assert all(
+        call.args[0] != "https://example.com/avatar/288.png"
+        for call in downloader.download.call_args_list
+    )
     http.get.assert_called_once()
     assert http.get.call_args.kwargs["headers"]["Cookie"] == "_t=test-session"
     assert http.get.call_args.kwargs["allow_redirects"] is False
@@ -109,9 +133,7 @@ async def test_linuxdo_reports_access_requirements(
     with pytest.raises(error):
         await parser.parse(*parser.search_url(CASES["linuxdo"]["topic"].url))
     expected_calls = (
-        parser.MAX_FETCH_ATTEMPTS
-        if headers.get("cf-mitigated") == "challenge"
-        else 1
+        parser.MAX_FETCH_ATTEMPTS if headers.get("cf-mitigated") == "challenge" else 1
     )
     assert http.get.call_count == expected_calls
 
@@ -129,9 +151,7 @@ async def test_linuxdo_rotates_fingerprint_after_challenge(
             "id": topic_id,
             "title": "Topic",
             "posts_count": 1,
-            "post_stream": {
-                "posts": [{"post_number": 1, "cooked": "<p>Body</p>"}]
-            },
+            "post_stream": {"posts": [{"post_number": 1, "cooked": "<p>Body</p>"}]},
         }
     )
     http.get.side_effect = [
@@ -160,9 +180,7 @@ async def test_linuxdo_rotates_fingerprint_after_request_error(
             "id": topic_id,
             "title": "Topic",
             "posts_count": 1,
-            "post_stream": {
-                "posts": [{"post_number": 1, "cooked": "<p>Body</p>"}]
-            },
+            "post_stream": {"posts": [{"post_number": 1, "cooked": "<p>Body</p>"}]},
         }
     )
     http.get.side_effect = [RequestsError("boom"), body_response(payload)]
