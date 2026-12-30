@@ -413,17 +413,18 @@ async def test_linuxdo_search_reports_request_errors(
 ):
     parser = make_parser(LinuxDoParser)
     parser.FINGERPRINT_RETRY_DELAY = 0
-    replies = (
-        [response(status=status, headers=headers)] * parser.MAX_FETCH_ATTEMPTS
-        if headers.get("cf-mitigated") == "challenge"
-        else [response(status=status, headers=headers)]
-    )
+    if headers.get("cf-mitigated") == "challenge":
+        replies = [
+            response(status=status, headers=headers)
+        ] * (parser.MAX_FETCH_ATTEMPTS * 2)
+    else:
+        replies = [response(status=status, headers=headers)]
     http.get.side_effect = replies
 
     with pytest.raises(error, match=match):
         await parser.search("python")
     expected_calls = (
-        parser.MAX_FETCH_ATTEMPTS
+        parser.MAX_FETCH_ATTEMPTS * 2
         if headers.get("cf-mitigated") == "challenge"
         else 1
     )
@@ -445,6 +446,34 @@ async def test_linuxdo_search_rotates_fingerprint_after_challenge(
     assert [call.kwargs["impersonate"] for call in http.get.call_args_list] == list(
         parser.FINGERPRINTS[:2]
     )
+
+
+@pytest.mark.asyncio
+async def test_linuxdo_search_falls_back_to_query_endpoint_on_persistent_challenge(
+    make_parser, http, response, body_response
+):
+    parser = make_parser(LinuxDoParser)
+    parser.FINGERPRINT_RETRY_DELAY = 0
+    http.get.side_effect = [
+        *[response(status=403, headers={"cf-mitigated": "challenge"})]
+        * parser.MAX_FETCH_ATTEMPTS,
+        body_response(
+            json.dumps(
+                {
+                    "posts": [{"topic_id": 3435414, "username": "006lp"}],
+                    "topics": [{"id": 3435414, "title": "Fallback topic"}],
+                }
+            )
+        ),
+    ]
+
+    results = await parser.search("python")
+
+    assert [item.source_id for item in results] == ["3435414"]
+    assert http.get.call_args_list[-1].args[0] == (
+        "https://linux.do/search/query.json?term=python"
+    )
+    assert len(http.get.call_args_list) == parser.MAX_FETCH_ATTEMPTS + 1
 
 
 @pytest.mark.asyncio

@@ -297,7 +297,7 @@ WebUI 按页码续载公开一级评论。
 
 Discourse 主题首帖和随主题返回的跟帖。首帖 HTML 转成 Markdown，保留引用、代码块、表格和 HTTP(S) 链接。部分内容会报告登录或验证要求。
 
-支持 `LinuxDO搜索 <关键词>` 搜索公开主题：读取 Discourse `/search.json` 固定每页 50 条的结果（接口最多 10 页），按接口页码返回去重后的整页有效候选，候选提供标题、摘要、作者头像、发布时间和回复数，链接统一为 `https://linux.do/t/topic/{topic_id}` 并复用主题解析。搜索接口无需账号登录；Linux DO 主题与搜索 JSON 请求会使用 `curl_cffi` 自动轮换最新浏览器 TLS 指纹重试，以缓解 Cloudflare Managed Challenge（主题接口通常可免 Cookie 通过，搜索接口仍可能被验证拦截）；触发网页验证或登录要求时，分别提示完成验证或在平台配置中填写有效 Cookie（含 `cf_clearance`）以及获取 Cookie 时浏览器的 User-Agent。搜索请求只携带 Cloudflare 验证相关 Cookie，不发送账号会话 Cookie，并过滤 `private_message` 与不可见主题，仅返回公开主题。
+支持 `LinuxDO搜索 <关键词>` 搜索公开主题：读取 Discourse `/search.json` 固定每页 50 条的结果（接口最多 10 页），按接口页码返回去重后的整页有效候选，候选提供标题、摘要、作者头像、发布时间和回复数，链接统一为 `https://linux.do/t/topic/{topic_id}` 并复用主题解析。搜索接口无需账号登录；Linux DO 主题与搜索 JSON 请求会使用 `curl_cffi` 自动轮换最新浏览器 TLS 指纹重试，以缓解 Cloudflare Managed Challenge（主题接口通常可免 Cookie 通过；`/search.json` 可能持续被挑战）。当 `/search.json` 在全部指纹重试后仍返回挑战且请求为第 1 页时，搜索会回退请求 `/search/query.json?term={关键词}` 并沿用相同的指纹轮换、响应归一化和私密主题过滤；该快速搜索端点当前只返回约前 5 条匹配且忽略 `page`/`per_page`/`limit`，不支持翻页，第 2 页及以后仍按原接口请求并在验证失败时报错。仍触发网页验证或登录要求时，分别提示完成验证或在平台配置中填写有效 Cookie（含 `cf_clearance`）以及获取 Cookie 时浏览器的 User-Agent。搜索请求只携带 Cloudflare 验证相关 Cookie，不发送账号会话 Cookie，并过滤 `private_message` 与不可见主题，仅返回公开主题。
 
 实现见 [linuxdo.py](core/parsers/linuxdo.py)。测试见 [解析](tests/parsers/test_linuxdo.py)、[搜索](tests/parsers/test_linuxdo_search.py)。
 

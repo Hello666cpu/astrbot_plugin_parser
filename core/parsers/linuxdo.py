@@ -69,6 +69,7 @@ class LinuxDoParser(BaseParser):
 
     platform: ClassVar[Platform] = Platform("linuxdo", "LinuxDO")
     SEARCH_URL: ClassVar[str] = f"{_ORIGIN}search.json"
+    SEARCH_FALLBACK_URL: ClassVar[str] = f"{_ORIGIN}search/query.json"
     SEARCH_PAGE_SIZE: ClassVar[int] = 50
     MAX_SEARCH_PAGE: ClassVar[int] = 10
     MAX_SUMMARY_LENGTH: ClassVar[int] = 200
@@ -263,6 +264,9 @@ class LinuxDoParser(BaseParser):
         if cookie := self._search_cookie_header(endpoint):
             headers["Cookie"] = cookie
         response = await self._get(endpoint, headers)
+        if self._is_cf_challenge(response) and page == 1:
+            fallback_endpoint = f"{self.SEARCH_FALLBACK_URL}?{urlencode({'term': keyword})}"
+            response = await self._get(fallback_endpoint, headers)
         if response.headers.get("cf-mitigated") == "challenge":
             raise VerificationRequiredError("Linux DO 要求完成网页验证")
         if response.status_code == 401 or (
