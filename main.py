@@ -62,6 +62,7 @@ SEARCH_COMMANDS = {
     "TapTap搜索": "taptap",
     "YouTube搜索": "youtube",
     "V2EX搜索": "v2ex",
+    "LinuxDO搜索": "linuxdo",
     "今日头条搜索": "toutiao",
     "知乎搜索": "zhihu",
     "QQ空间搜索": "qzone",
@@ -518,8 +519,8 @@ class ParserPlugin(Star):
             platform(string): Optional platform ID or display name, matched
                 case-insensitively. Supported IDs are acfun, allcpp, bilibili,
                 csdn, douban, douyin, gitee, github, gitlab, hupu, kuaishou,
-                lofter, miyoushe, nga, pixiv, qqchannel, qzone, steam, taptap,
-                wallpaper, and weibo.
+                linuxdo, lofter, miyoushe, nga, pixiv, qqchannel, qzone, steam,
+                taptap, wallpaper, and weibo.
                 Only enabled platforms can be searched. When omitted, searches
                 enabled platforms in configured order and returns the first
                 non-empty batch.

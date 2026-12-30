@@ -4,7 +4,9 @@ import json
 
 import pytest
 
+from curl_cffi.requests import RequestsError
 from data.plugins.astrbot_plugin_parser.core.exception import (
+    ContentUnavailableError,
     LoginRequiredError,
     VerificationRequiredError,
 )
@@ -14,6 +16,8 @@ from data.plugins.astrbot_plugin_parser.core.models import (
 )
 from data.plugins.astrbot_plugin_parser.core.parsers import LinuxDoParser
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, body_text
+
+pytestmark = pytest.mark.usefixtures("curl_http_bridge")
 
 
 @pytest.mark.asyncio
@@ -75,6 +79,7 @@ async def test_linuxdo_selects_main_post_and_scopes_cookie(
     http.get.assert_called_once()
     assert http.get.call_args.kwargs["headers"]["Cookie"] == "_t=test-session"
     assert http.get.call_args.kwargs["allow_redirects"] is False
+    assert http.get.call_args.kwargs["impersonate"] == parser._impersonations()[0]
     assert all(
         "Cookie" not in call.kwargs.get("headers", {})
         for call in downloader.download.call_args_list
@@ -93,7 +98,86 @@ async def test_linuxdo_reports_access_requirements(
     make_parser, http, response, status, headers, error
 ):
     parser = make_parser(LinuxDoParser)
-    http.get.side_effect = [response(status=status, headers=headers)]
+    parser.FINGERPRINT_RETRY_DELAY = 0
+    replies = (
+        [response(status=status, headers=headers)] * parser.MAX_FETCH_ATTEMPTS
+        if headers.get("cf-mitigated") == "challenge"
+        else [response(status=status, headers=headers)]
+    )
+    http.get.side_effect = replies
 
     with pytest.raises(error):
+        await parser.parse(*parser.search_url(CASES["linuxdo"]["topic"].url))
+    expected_calls = (
+        parser.MAX_FETCH_ATTEMPTS
+        if headers.get("cf-mitigated") == "challenge"
+        else 1
+    )
+    assert http.get.call_count == expected_calls
+
+
+@pytest.mark.asyncio
+async def test_linuxdo_rotates_fingerprint_after_challenge(
+    make_parser, http, response, body_response
+):
+    parser = make_parser(LinuxDoParser)
+    parser.FINGERPRINT_RETRY_DELAY = 0
+    url = CASES["linuxdo"]["topic"].url
+    topic_id = int(url.rsplit("/", 1)[-1])
+    payload = json.dumps(
+        {
+            "id": topic_id,
+            "title": "Topic",
+            "posts_count": 1,
+            "post_stream": {
+                "posts": [{"post_number": 1, "cooked": "<p>Body</p>"}]
+            },
+        }
+    )
+    http.get.side_effect = [
+        response(status=403, headers={"cf-mitigated": "challenge"}),
+        body_response(payload),
+    ]
+
+    result = await parser.parse(*parser.search_url(url))
+
+    assert result.title == "Topic"
+    assert [call.kwargs["impersonate"] for call in http.get.call_args_list] == list(
+        parser._impersonations()[:2]
+    )
+
+
+@pytest.mark.asyncio
+async def test_linuxdo_rotates_fingerprint_after_request_error(
+    make_parser, http, body_response
+):
+    parser = make_parser(LinuxDoParser)
+    parser.FINGERPRINT_RETRY_DELAY = 0
+    url = CASES["linuxdo"]["topic"].url
+    topic_id = int(url.rsplit("/", 1)[-1])
+    payload = json.dumps(
+        {
+            "id": topic_id,
+            "title": "Topic",
+            "posts_count": 1,
+            "post_stream": {
+                "posts": [{"post_number": 1, "cooked": "<p>Body</p>"}]
+            },
+        }
+    )
+    http.get.side_effect = [RequestsError("boom"), body_response(payload)]
+
+    result = await parser.parse(*parser.search_url(url))
+
+    assert result.title == "Topic"
+    assert http.get.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_linuxdo_maps_exhausted_request_errors_to_unavailable(make_parser, http):
+    parser = make_parser(LinuxDoParser)
+    parser.FINGERPRINT_RETRY_DELAY = 0
+    http.get.side_effect = [RequestsError("boom")] * parser.MAX_FETCH_ATTEMPTS
+
+    with pytest.raises(ContentUnavailableError, match="请求失败"):
         await parser.parse(*parser.search_url(CASES["linuxdo"]["topic"].url))

@@ -88,6 +88,11 @@ async def wait_for_registration(reply):
             await asyncio.sleep(0)
 
 
+def test_llm_search_media_advertises_linuxdo_platform():
+    doc = parser_main.ParserPlugin.llm_search_media.__doc__ or ""
+    assert "linuxdo" in doc
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sent", [True, False])
 async def test_numbered_selection_claims_before_stopping_waiter(chat_search, sent):
@@ -234,6 +239,8 @@ async def test_numbered_selection_expires_without_recalling_menu(chat_search):
         ("youtube搜索", "youtube"),
         ("V2EX搜索", "v2ex"),
         ("v2ex搜索", "v2ex"),
+        ("LinuxDO搜索", "linuxdo"),
+        ("linuxdo搜索", "linuxdo"),
         ("今日头条搜索", "toutiao"),
         ("QQ空间搜索", "qzone"),
     ],

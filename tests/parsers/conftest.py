@@ -39,6 +39,33 @@ def ytdlp_downloader(tmp_path: Path) -> Mock:
 
 
 @pytest.fixture
+def curl_http_bridge(http: Mock, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Route Linux DO curl_cffi AsyncSession.get calls through the fake http mock."""
+    from data.plugins.astrbot_plugin_parser.core.parsers import linuxdo as linuxdo_module
+
+    async def get(_session, url, **kwargs):
+        result = http.get(url, **kwargs)
+        async with result as resp:
+            text = ""
+            if resp.status == 200:
+                chunks: list[bytes] = []
+                try:
+                    async for chunk in resp.content.iter_chunked(65536):
+                        chunks.append(chunk)
+                except TypeError:
+                    pass
+                text = b"".join(chunks).decode("utf-8")
+        return SimpleNamespace(
+            status_code=resp.status,
+            headers=resp.headers,
+            text=text,
+            url=str(url),
+        )
+
+    monkeypatch.setattr(linuxdo_module.AsyncSession, "get", get)
+
+
+@pytest.fixture
 def http() -> Mock:
     session = Mock(spec_set=["closed", "get", "post", "request"])
     session.closed = False
