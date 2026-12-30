@@ -48,7 +48,7 @@ _✨ 万能解析 ✨_
 | 虎扑 | ✅ | ✅ | ✅ | ✅ | — | |
 | CSDN | 🚫 | ✅ | ✅ | ✅ | — | 仅展示一级评论 |
 | 博客园 | ✅ | ✅ | ❌ | ❌ | — |  |
-| LinuxDO | 🚫 | ✅ | ✅ | ✅ | 🚫 | 建议 `curl_cffi>=0.13.0` |
+| LinuxDO | 🚫 | ✅ | ✅ | ✅ | 🚫 | 建议 `curl_cffi>=0.18.0` |
 | GitHub | 🚫 | ✅ | ✅ | ✅ | — | 公开仓库、Issue、PR 和 Discussions |
 | Gitee | 🚫 | ✅ | ✅ | ✅ | — | 公开仓库、Issue 和 Pull Request |
 | GitLab | 🚫 | ✅ | ✅ | ✅ | — | GitLab.com 公开项目、Issue 和 Merge Request |
