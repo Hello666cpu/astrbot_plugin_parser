@@ -1,5 +1,6 @@
 """Parse Linux DO topics and search public topics through Discourse JSON."""
 
+import asyncio
 import json
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -71,6 +72,19 @@ class LinuxDoParser(BaseParser):
     SEARCH_PAGE_SIZE: ClassVar[int] = 50
     MAX_SEARCH_PAGE: ClassVar[int] = 10
     MAX_SUMMARY_LENGTH: ClassVar[int] = 200
+    # Linux DO 的 Cloudflare Managed Challenge 会按 TLS/HTTP2 指纹与浏览器版本
+    # 新鲜度概率性放行；仅使用最新浏览器指纹，失败时按顺序轮换重试。
+    FINGERPRINTS: ClassVar[tuple[str, ...]] = (
+        "chrome152",
+        "chrome150",
+        "chrome151",
+        "firefox160",
+        "safari2601",
+        "safari270",
+        "chrome146",
+    )
+    MAX_FETCH_ATTEMPTS: ClassVar[int] = 14
+    FINGERPRINT_RETRY_DELAY: ClassVar[float] = 0.25
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
@@ -85,20 +99,40 @@ class LinuxDoParser(BaseParser):
             headers["User-Agent"] = user_agent
         return headers
 
+    @staticmethod
+    def _is_cf_challenge(response) -> bool:
+        mitigated = response.headers.get("cf-mitigated") or ""
+        return mitigated.lower() == "challenge"
+
     async def _get(self, endpoint: str, headers: dict[str, str]):
-        """Fetch a Linux DO JSON endpoint with a browser TLS fingerprint."""
-        try:
-            async with AsyncSession() as session:
-                return await session.get(
-                    endpoint,
-                    headers=headers,
-                    impersonate="chrome",
-                    proxy=self.proxy or None,
-                    timeout=self.cfg.network.common_timeout,
-                    allow_redirects=False,
-                )
-        except RequestsError as exc:
-            raise ContentUnavailableError("Linux DO 请求失败") from exc
+        """Fetch a Linux DO JSON endpoint, rotating browser fingerprints on challenge."""
+        fingerprints = (*self.FINGERPRINTS, "chrome")
+        last_error: RequestsError | None = None
+        last_response = None
+        for attempt in range(self.MAX_FETCH_ATTEMPTS):
+            fingerprint = fingerprints[attempt % len(fingerprints)]
+            try:
+                async with AsyncSession() as session:
+                    response = await session.get(
+                        endpoint,
+                        headers=headers,
+                        impersonate=fingerprint,
+                        proxy=self.proxy or None,
+                        timeout=self.cfg.network.common_timeout,
+                        allow_redirects=False,
+                    )
+            except RequestsError as exc:
+                last_error = exc
+            else:
+                last_response = response
+                if not self._is_cf_challenge(response):
+                    return response
+            if attempt + 1 < self.MAX_FETCH_ATTEMPTS:
+                delay = min(self.FINGERPRINT_RETRY_DELAY * (attempt + 1), 1.0)
+                await asyncio.sleep(delay)
+        if last_response is not None:
+            return last_response
+        raise ContentUnavailableError("Linux DO 请求失败") from last_error
 
     @handle(
         "linux.do/t/",

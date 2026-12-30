@@ -1237,13 +1237,13 @@
                     },
                     "cookies": {
                         "description": "Cookies",
-                        "hint": "需要登录或触发网页验证时，填写自己的 Linux DO 会话 Cookie（含 cf_clearance）。搜索仅使用其中的 Cloudflare 验证 Cookie 以保持匿名，不发送账号登录态。",
+                        "hint": "通常无需填写：Linux DO 主题 JSON 请求会自动轮换最新浏览器 TLS 指纹重试以缓解 Cloudflare 验证；若搜索或登录主题仍触发网页验证，请填写自己的 Linux DO 会话 Cookie（含 cf_clearance）。搜索仅使用其中的 Cloudflare 验证 Cookie 以保持匿名，不发送账号登录态。",
                         "type": "text",
                         "default": ""
                     },
                     "user_agent": {
                         "description": "User-Agent",
-                        "hint": "可选。填写获取 Cookie 时浏览器的 User-Agent；Cloudflare 的 cf_clearance 与 User-Agent 绑定，不一致会继续触发网页验证。留空则使用请求库默认值。",
+                        "hint": "可选。填写 Cookie 时需与获取 Cookie 的浏览器 User-Agent 一致；Cloudflare 的 cf_clearance 与 User-Agent 绑定，不一致会继续触发网页验证。留空则使用请求库默认值。",
                         "type": "text",
                         "default": ""
                     }

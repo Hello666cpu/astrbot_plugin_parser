@@ -226,7 +226,7 @@ async def test_linuxdo_search_handles_empty_results_and_invalid_arguments(
     assert http.get.call_args.args[0] == "https://linux.do/search.json?q=none&page=1"
     assert http.get.call_args.kwargs["headers"] == {"Accept": "application/json"}
     assert http.get.call_args.kwargs["allow_redirects"] is False
-    assert http.get.call_args.kwargs["impersonate"] == "chrome"
+    assert http.get.call_args.kwargs["impersonate"] == parser.FINGERPRINTS[0]
 
     http.get.reset_mock()
     http.get.side_effect = [body_response(empty)]
@@ -412,10 +412,39 @@ async def test_linuxdo_search_reports_request_errors(
     make_parser, http, response, status, headers, error, match
 ):
     parser = make_parser(LinuxDoParser)
-    http.get.side_effect = [response(status=status, headers=headers)]
+    parser.FINGERPRINT_RETRY_DELAY = 0
+    replies = (
+        [response(status=status, headers=headers)] * parser.MAX_FETCH_ATTEMPTS
+        if headers.get("cf-mitigated") == "challenge"
+        else [response(status=status, headers=headers)]
+    )
+    http.get.side_effect = replies
 
     with pytest.raises(error, match=match):
         await parser.search("python")
+    expected_calls = (
+        parser.MAX_FETCH_ATTEMPTS
+        if headers.get("cf-mitigated") == "challenge"
+        else 1
+    )
+    assert http.get.call_count == expected_calls
+
+
+@pytest.mark.asyncio
+async def test_linuxdo_search_rotates_fingerprint_after_challenge(
+    make_parser, http, response, body_response
+):
+    parser = make_parser(LinuxDoParser)
+    parser.FINGERPRINT_RETRY_DELAY = 0
+    http.get.side_effect = [
+        response(status=403, headers={"cf-mitigated": "challenge"}),
+        body_response(json.dumps({"posts": [], "topics": []})),
+    ]
+
+    assert await parser.search("python") == []
+    assert [call.kwargs["impersonate"] for call in http.get.call_args_list] == list(
+        parser.FINGERPRINTS[:2]
+    )
 
 
 @pytest.mark.asyncio
