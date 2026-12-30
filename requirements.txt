@@ -1,7 +1,7 @@
 # Astrbot has specified dependencies that are no longer filled in here
 
 tqdm>=4.67.1,<5.0.0
-curl_cffi>=0.13.0,<0.15.0
+curl_cffi>=0.13.0
 msgspec>=0.20.0,<1.0.0
 blitz-py>=0.8.1,<0.9
 cld3-py>=3.1,<4

@@ -48,7 +48,7 @@ _✨ 万能解析 ✨_
 | 虎扑 | ✅ | ✅ | ✅ | ✅ | — | |
 | CSDN | 🚫 | ✅ | ✅ | ✅ | — | 仅展示一级评论 |
 | 博客园 | ✅ | ✅ | ❌ | ❌ | — |  |
-| LinuxDO | 🚫 | ✅* | ✅* | ✅ | 🚫 | 首帖和随主题返回的跟帖；搜索公开主题，主题与搜索 JSON 请求按当前 `curl_cffi` 实际支持列表动态选择并轮换浏览器 TLS 指纹重试以缓解 Cloudflare 验证（兼容 0.14/0.18），`/search.json` 持续被挑战时第 1 页会回退 `/search/query.json`（返回前 5 条匹配，不支持翻页，后续页返回空以结束自动翻页），仍触发网页验证时需填写 Cookie 与一致的 User-Agent（搜索不携带账号登录态） |
+| LinuxDO | 🚫 | ✅* | ✅* | ✅ | 🚫 | 首帖和随主题返回的跟帖；搜索公开主题，主题与搜索 JSON 请求按当前 `curl_cffi` 实际支持列表动态选择并轮换浏览器 TLS 指纹重试以缓解 Cloudflare 验证（兼容 0.14/0.18，依赖仅保留 `curl_cffi>=0.13.0` 下限、不设版本上限），`/search.json` 持续被挑战时第 1 页会回退 `/search/query.json`（返回前 5 条匹配，不支持翻页，后续页返回空以结束自动翻页），仍触发网页验证时需填写 Cookie 与一致的 User-Agent（搜索不携带账号登录态） |
 | GitHub | 🚫 | ✅ | ✅ | ✅ | — | 公开仓库、Issue、PR 和 Discussions |
 | Gitee | 🚫 | ✅ | ✅ | ✅ | — | 公开仓库、Issue 和 Pull Request |
 | GitLab | 🚫 | ✅ | ✅ | ✅ | — | GitLab.com 公开项目、Issue 和 Merge Request |
