@@ -477,6 +477,34 @@ async def test_linuxdo_search_falls_back_to_query_endpoint_on_persistent_challen
 
 
 @pytest.mark.asyncio
+async def test_linuxdo_search_stops_later_pages_after_query_fallback(
+    make_parser, http, response, body_response
+):
+    parser = make_parser(LinuxDoParser)
+    parser.FINGERPRINT_RETRY_DELAY = 0
+    http.get.side_effect = [
+        *[response(status=403, headers={"cf-mitigated": "challenge"})]
+        * parser.MAX_FETCH_ATTEMPTS,
+        body_response(
+            json.dumps(
+                {
+                    "posts": [{"topic_id": 3435414, "username": "006lp"}],
+                    "topics": [{"id": 3435414, "title": "Fallback topic"}],
+                }
+            )
+        ),
+    ]
+
+    results = await parser.search("python")
+    calls_after_first_page = len(http.get.call_args_list)
+    second_page = await parser.search("python", page=2)
+
+    assert [item.source_id for item in results] == ["3435414"]
+    assert second_page == []
+    assert len(http.get.call_args_list) == calls_after_first_page
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload",
     [

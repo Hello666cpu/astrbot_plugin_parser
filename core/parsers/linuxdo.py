@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from contextlib import suppress
 from datetime import UTC, datetime
 from html import unescape
@@ -86,12 +87,14 @@ class LinuxDoParser(BaseParser):
     )
     MAX_FETCH_ATTEMPTS: ClassVar[int] = 14
     FINGERPRINT_RETRY_DELAY: ClassVar[float] = 0.25
+    FALLBACK_PAGE_TTL: ClassVar[float] = 300.0
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
         self.cookies = CookieJar(config, config.parser.linuxdo, domain="linux.do")
         self.downloader = AiohttpDownloader(config, proxy=self.proxy)
         self._resources.push_async_callback(self.downloader.close)
+        self._fallback_keywords: dict[str, float] = {}
 
     def _json_headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json"}
@@ -258,15 +261,24 @@ class LinuxDoParser(BaseParser):
         page = max(page, 1)
         if page > self.MAX_SEARCH_PAGE:
             return []
+        fallback_key = keyword.casefold()
+        if page > 1:
+            expires = self._fallback_keywords.get(fallback_key)
+            if expires is not None:
+                if expires > time.monotonic():
+                    return []
+                self._fallback_keywords.pop(fallback_key, None)
         query = urlencode({"q": keyword, "page": page})
         endpoint = f"{self.SEARCH_URL}?{query}"
         headers = self._json_headers()
         if cookie := self._search_cookie_header(endpoint):
             headers["Cookie"] = cookie
         response = await self._get(endpoint, headers)
+        fallback_used = False
         if self._is_cf_challenge(response) and page == 1:
             fallback_endpoint = f"{self.SEARCH_FALLBACK_URL}?{urlencode({'term': keyword})}"
             response = await self._get(fallback_endpoint, headers)
+            fallback_used = True
         if response.headers.get("cf-mitigated") == "challenge":
             raise VerificationRequiredError("Linux DO 要求完成网页验证")
         if response.status_code == 401 or (
@@ -296,6 +308,14 @@ class LinuxDoParser(BaseParser):
             return []
         if not isinstance(topics := payload.get("topics"), list):
             raise ParseException("Linux DO 搜索返回了无效的数据")
+        if fallback_used:
+            now = time.monotonic()
+            self._fallback_keywords = {
+                key: expires
+                for key, expires in self._fallback_keywords.items()
+                if expires > now
+            }
+            self._fallback_keywords[fallback_key] = now + self.FALLBACK_PAGE_TTL
         topics_by_id: dict[str, dict] = {}
         for topic in topics:
             if not isinstance(topic, dict):
