@@ -3,6 +3,8 @@
 import json
 
 import pytest
+from curl_cffi.requests import BrowserType
+from curl_cffi.requests.exceptions import ImpersonateError
 
 from data.plugins.astrbot_plugin_parser.core.exception import (
     ContentUnavailableError,
@@ -226,7 +228,7 @@ async def test_linuxdo_search_handles_empty_results_and_invalid_arguments(
     assert http.get.call_args.args[0] == "https://linux.do/search.json?q=none&page=1"
     assert http.get.call_args.kwargs["headers"] == {"Accept": "application/json"}
     assert http.get.call_args.kwargs["allow_redirects"] is False
-    assert http.get.call_args.kwargs["impersonate"] == parser.FINGERPRINTS[0]
+    assert http.get.call_args.kwargs["impersonate"] == parser._impersonations()[0]
 
     http.get.reset_mock()
     http.get.side_effect = [body_response(empty)]
@@ -444,7 +446,7 @@ async def test_linuxdo_search_rotates_fingerprint_after_challenge(
 
     assert await parser.search("python") == []
     assert [call.kwargs["impersonate"] for call in http.get.call_args_list] == list(
-        parser.FINGERPRINTS[:2]
+        parser._impersonations()[:2]
     )
 
 
@@ -502,6 +504,37 @@ async def test_linuxdo_search_stops_later_pages_after_query_fallback(
     assert [item.source_id for item in results] == ["3435414"]
     assert second_page == []
     assert len(http.get.call_args_list) == calls_after_first_page
+
+
+def test_linuxdo_impersonations_filter_unsupported_browsers(make_parser):
+    parser = make_parser(LinuxDoParser)
+    parser.FINGERPRINTS = ("not-a-real-browser", *parser.FINGERPRINTS)
+    supported = {
+        item.value for item in BrowserType if isinstance(item.value, str)
+    }
+
+    candidates = parser._impersonations()
+
+    assert candidates
+    assert "not-a-real-browser" not in candidates
+    assert set(candidates) <= supported
+
+
+@pytest.mark.asyncio
+async def test_linuxdo_search_retries_next_fingerprint_after_impersonate_error(
+    make_parser, http, body_response
+):
+    parser = make_parser(LinuxDoParser)
+    parser.FINGERPRINT_RETRY_DELAY = 0
+    http.get.side_effect = [
+        ImpersonateError("unsupported"),
+        body_response(json.dumps({"posts": [], "topics": []})),
+    ]
+
+    assert await parser.search("python") == []
+    assert [call.kwargs["impersonate"] for call in http.get.call_args_list] == list(
+        parser._impersonations()[:2]
+    )
 
 
 @pytest.mark.asyncio

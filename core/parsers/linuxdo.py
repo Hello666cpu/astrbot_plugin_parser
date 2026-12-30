@@ -10,7 +10,9 @@ from re import Match, fullmatch
 from typing import ClassVar
 from urllib.parse import urlencode, urljoin, urlsplit
 
-from curl_cffi.requests import AsyncSession, RequestsError
+from curl_cffi.requests import AsyncSession, BrowserType, RequestsError
+from curl_cffi.requests import impersonate as cffi_impersonate
+from curl_cffi.requests.exceptions import ImpersonateError
 
 from ..config import PluginConfig
 from ..downloaders import AiohttpDownloader
@@ -74,8 +76,8 @@ class LinuxDoParser(BaseParser):
     SEARCH_PAGE_SIZE: ClassVar[int] = 50
     MAX_SEARCH_PAGE: ClassVar[int] = 10
     MAX_SUMMARY_LENGTH: ClassVar[int] = 200
-    # Linux DO 的 Cloudflare Managed Challenge 会按 TLS/HTTP2 指纹与浏览器版本
-    # 新鲜度概率性放行；仅使用最新浏览器指纹，失败时按顺序轮换重试。
+    # 优先尝试较新的浏览器指纹；实际使用前会按当前 curl_cffi 的 BrowserType
+    # 支持列表过滤，兼容不同 curl_cffi 版本，避免出现 ImpersonateError。
     FINGERPRINTS: ClassVar[tuple[str, ...]] = (
         "chrome152",
         "chrome150",
@@ -108,10 +110,32 @@ class LinuxDoParser(BaseParser):
         mitigated = response.headers.get("cf-mitigated") or ""
         return mitigated.lower() == "challenge"
 
+    def _impersonations(self) -> tuple[str, ...]:
+        """Return browser fingerprints supported by the installed curl_cffi."""
+        supported = {
+            item.value for item in BrowserType if isinstance(item.value, str)
+        }
+        candidates: list[str] = []
+        for name in self.FINGERPRINTS:
+            if name in supported and name not in candidates:
+                candidates.append(name)
+        for attr in ("DEFAULT_CHROME", "DEFAULT_SAFARI", "DEFAULT_FIREFOX", "DEFAULT_EDGE"):
+            value = getattr(cffi_impersonate, attr, None)
+            value = getattr(value, "value", value)
+            if (
+                isinstance(value, str)
+                and value in supported
+                and value not in candidates
+            ):
+                candidates.append(value)
+        if not candidates:
+            candidates.extend(sorted(supported))
+        return tuple(candidates)
+
     async def _get(self, endpoint: str, headers: dict[str, str]):
         """Fetch a Linux DO JSON endpoint, rotating browser fingerprints on challenge."""
-        fingerprints = (*self.FINGERPRINTS, "chrome")
-        last_error: RequestsError | None = None
+        fingerprints = self._impersonations()
+        last_error: RequestsError | ImpersonateError | None = None
         last_response = None
         for attempt in range(self.MAX_FETCH_ATTEMPTS):
             fingerprint = fingerprints[attempt % len(fingerprints)]
@@ -125,7 +149,7 @@ class LinuxDoParser(BaseParser):
                         timeout=self.cfg.network.common_timeout,
                         allow_redirects=False,
                     )
-            except RequestsError as exc:
+            except (RequestsError, ImpersonateError) as exc:
                 last_error = exc
             else:
                 last_response = response

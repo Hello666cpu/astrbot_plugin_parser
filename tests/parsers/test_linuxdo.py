@@ -79,7 +79,7 @@ async def test_linuxdo_selects_main_post_and_scopes_cookie(
     http.get.assert_called_once()
     assert http.get.call_args.kwargs["headers"]["Cookie"] == "_t=test-session"
     assert http.get.call_args.kwargs["allow_redirects"] is False
-    assert http.get.call_args.kwargs["impersonate"] == parser.FINGERPRINTS[0]
+    assert http.get.call_args.kwargs["impersonate"] == parser._impersonations()[0]
     assert all(
         "Cookie" not in call.kwargs.get("headers", {})
         for call in downloader.download.call_args_list
@@ -143,7 +143,7 @@ async def test_linuxdo_rotates_fingerprint_after_challenge(
 
     assert result.title == "Topic"
     assert [call.kwargs["impersonate"] for call in http.get.call_args_list] == list(
-        parser.FINGERPRINTS[:2]
+        parser._impersonations()[:2]
     )
 
 

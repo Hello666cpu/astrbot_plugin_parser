@@ -1237,7 +1237,7 @@
                     },
                     "cookies": {
                         "description": "Cookies",
-                        "hint": "通常无需填写：Linux DO 主题 JSON 请求会自动轮换最新浏览器 TLS 指纹重试以缓解 Cloudflare 验证；若搜索或登录主题仍触发网页验证，请填写自己的 Linux DO 会话 Cookie（含 cf_clearance）。搜索仅使用其中的 Cloudflare 验证 Cookie 以保持匿名，不发送账号登录态。",
+                        "hint": "通常无需填写：Linux DO 主题 JSON 请求会按当前 curl_cffi 实际支持列表动态选择并轮换浏览器 TLS 指纹重试以缓解 Cloudflare 验证；若搜索或登录主题仍触发网页验证，请填写自己的 Linux DO 会话 Cookie（含 cf_clearance）。搜索仅使用其中的 Cloudflare 验证 Cookie 以保持匿名，不发送账号登录态。",
                         "type": "text",
                         "default": ""
                     },
