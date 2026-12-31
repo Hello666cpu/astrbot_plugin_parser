@@ -105,9 +105,9 @@ class ZhihuLoginProvider(QRLoginProvider):
         Returns:
             The challenge, QR image, and lifetime.
         """
+        await self._bootstrap_login_session()
         for attempt in range(2):
             try:
-                await self._bootstrap_login_session()
                 payload = await self._request_payload(
                     "POST",
                     self.QR_GENERATE_URL,
@@ -117,15 +117,15 @@ class ZhihuLoginProvider(QRLoginProvider):
                 break
             except PlatformVerificationRequired as exc:
                 verification = getattr(exc, "verification", None)
-                # A previous in-plugin captcha can leave Zhihu's anonymous
-                # bootstrap cookies in the client. Reusing them makes the next
-                # challenge bounce back to /account/unhuman even though the
-                # status API already reports that the block was cleared.
+                # The anonymous session left after in-plugin verification is
+                # valid, but re-running /signin would make Zhihu issue a fresh
+                # captcha. Retry the QR request directly with the same cookies
+                # when the status API already marks the block as cleared.
                 if (
                     attempt == 0
                     and getattr(verification, "_already_verified", False)
+                    and self._has_anonymous_session()
                 ):
-                    self.reset_anonymous_session()
                     continue
                 raise
         data = self._payload_data(payload)
@@ -144,9 +144,12 @@ class ZhihuLoginProvider(QRLoginProvider):
             expires_in_seconds=self.QR_EXPIRES_IN_SECONDS,
         )
 
-    def reset_anonymous_session(self) -> None:
-        """Drop bootstrap cookies tied to a verified anti-crawl session."""
-        self._client.cookies.clear()
+    def _has_anonymous_session(self) -> bool:
+        """Return whether the anonymous bootstrap cookies are already available."""
+        return bool(
+            self._cookie_value("d_c0")
+            and self._cookie_value(self.XSRF_COOKIE_NAME)
+        )
 
     async def poll_qr_status(self, session_key: str) -> LoginPollResult:
         """Poll the current QR challenge.
@@ -203,6 +206,8 @@ class ZhihuLoginProvider(QRLoginProvider):
 
     async def _bootstrap_login_session(self) -> None:
         """Load the anonymous cookies required to create a QR challenge."""
+        if self._has_anonymous_session():
+            return
         await self._load_signin_page()
         await self._request_bootstrap("POST", self.UDID_URL, json_body={})
         await self._request_bootstrap("GET", self.CAPTCHA_URL)

@@ -357,59 +357,57 @@ async def test_zhihu_verification_completes_inside_plugin_page(make_parser_confi
         assert payload["kind"] == "zhihu_captcha"
         assert len(payload["scripts"]) == 2
         assert await verification.submit("ne-ticket") == {"success": True}
-        assert len(client.cookies) == 0
+        assert provider._cookie_value("d_c0") == "dc0-value|123"
+        assert provider._cookie_value("_xsrf") == "xsrf-value"
         await asyncio.wait_for(verification.wait(), 1)
 
 
 @pytest.mark.asyncio
-async def test_zhihu_qr_login_restarts_session_after_verification(make_parser_config):
-    state = {"verified": False}
+async def test_zhihu_qr_login_skips_bootstrap_after_verification(make_parser_config):
+    state = {"verified": False, "signin_calls": 0}
     seen_cookie_headers: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         cookie_header = request.headers.get("cookie", "")
         if path == "/signin":
-            stale = "d_c0=" in cookie_header or "_xsrf=" in cookie_header
-            if not state["verified"] or stale:
-                return httpx.Response(
-                    302,
-                    request=request,
-                    headers={
-                        "Location": "https://www.zhihu.com/account/unhuman"
-                        "?type=S6E3V1&session=abc12345"
-                    },
-                )
-            return httpx.Response(200, request=request, text="<html>signin</html>")
+            state["signin_calls"] += 1
+            assert state["signin_calls"] == 1, "QR retry must not re-run /signin"
+            return httpx.Response(
+                302,
+                request=request,
+                headers={
+                    "Location": "https://www.zhihu.com/account/unhuman"
+                    "?type=S6E3V1&session=abc12345"
+                },
+            )
         if path == "/udid":
-            if state["verified"]:
-                assert "dc0-old" not in cookie_header
+            assert state["signin_calls"] == 1
             return httpx.Response(
                 200,
                 request=request,
                 headers=[
-                    ("Set-Cookie", "d_c0=dc0-new|123; Domain=.zhihu.com; Path=/")
-                    if state["verified"]
-                    else ("Set-Cookie", "d_c0=dc0-old|123; Domain=.zhihu.com; Path=/")
+                    (
+                        "Set-Cookie",
+                        "d_c0=dc0-session|123; Domain=.zhihu.com; Path=/",
+                    )
                 ],
                 text="device-id",
             )
         if path == "/api/v3/oauth/captcha":
-            if request.method == "GET":
-                return httpx.Response(
-                    200,
-                    request=request,
-                    headers=[
-                        (
-                            "Set-Cookie",
-                            "_xsrf=xsrf-new; Domain=.zhihu.com; Path=/"
-                            if state["verified"]
-                            else "_xsrf=xsrf-old; Domain=.zhihu.com; Path=/",
-                        )
-                    ],
-                    json={"show_captcha": False},
-                )
-            raise AssertionError("Unexpected captcha method")
+            assert request.method == "GET"
+            assert state["signin_calls"] == 1
+            return httpx.Response(
+                200,
+                request=request,
+                headers=[
+                    (
+                        "Set-Cookie",
+                        "_xsrf=xsrf-session; Domain=.zhihu.com; Path=/",
+                    )
+                ],
+                json={"show_captcha": False},
+            )
         if path == "/api/v4/anticrawl/new_captcha_appeal":
             if request.method == "POST":
                 state["verified"] = True
@@ -440,14 +438,13 @@ async def test_zhihu_qr_login_restarts_session_after_verification(make_parser_co
         if path == "/api/v3/account/api/login/qrcode":
             assert request.method == "POST"
             seen_cookie_headers.append(cookie_header)
-            assert "dc0-old" not in cookie_header
-            assert "xsrf-old" not in cookie_header
-            assert "d_c0=dc0-new" in cookie_header
+            assert "d_c0=dc0-session" in cookie_header
+            assert "_xsrf=xsrf-session" in cookie_header
             return httpx.Response(
                 200,
                 request=request,
                 json={
-                    "token": "fresh-token",
+                    "token": "session-token",
                     "link": "https://www.zhihu.com/account/scan/login",
                     "expiresAt": 180,
                 },
@@ -471,6 +468,7 @@ async def test_zhihu_qr_login_restarts_session_after_verification(make_parser_co
         assert second.status is LoginStatus.QR_READY
         assert second.qr_code
         await events.aclose()
+    assert state["signin_calls"] == 1
     assert len(seen_cookie_headers) == 1
 
 
