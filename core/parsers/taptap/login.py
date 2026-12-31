@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import aclosing
 from re import fullmatch
@@ -49,6 +50,11 @@ class TapTapLoginProvider(QRLoginProvider):
     QR_EXPIRES_IN_SECONDS = 300
     MAX_RESPONSE_BYTES = 64 * 1024
     MAX_QR_URL_LENGTH = 2048
+    DEFAULT_POLL_INTERVAL_SECONDS = 5.0
+    SLOW_DOWN_STEP_SECONDS = 5.0
+    MAX_POLL_INTERVAL_SECONDS = 30.0
+    TRANSIENT_BACKOFF_SECONDS = 2.0
+    MAX_TRANSIENT_BACKOFF_SECONDS = 10.0
     USER_AGENT = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -77,6 +83,9 @@ class TapTapLoginProvider(QRLoginProvider):
             "expired_token",
         }
     )
+    _AUTH_REJECTED_ERRORS = frozenset(
+        {"access_denied", "unauthenticated", "unauthorized"}
+    )
     _WAITING_ERRORS = frozenset({"authorization_pending", "slow_down"})
 
     def __init__(
@@ -99,6 +108,9 @@ class TapTapLoginProvider(QRLoginProvider):
         self._web_xua = (
             "V=1&PN=WebApp&LANG=zh_CN&VN_CODE=93&VN=0.1.0&LOC=CN&PLT=PC"
         )
+        self._poll_interval = self.DEFAULT_POLL_INTERVAL_SECONDS
+        self._next_poll_at = 0.0
+        self._server_error_backoff = 0.0
 
     async def create_qr_challenge(self) -> QRLoginChallenge:
         """Create a TapTap device-code QR challenge.
@@ -107,6 +119,9 @@ class TapTapLoginProvider(QRLoginProvider):
             The QR image, composite session key, and validity period.
         """
         self._client.cookies.clear()
+        self._poll_interval = self.DEFAULT_POLL_INTERVAL_SECONDS
+        self._next_poll_at = 0.0
+        self._server_error_backoff = 0.0
         session_id = str(uuid4())
         url = f"{self.DEVICE_CODE_GET_URL}?{urlencode({'X-UA': self._accounts_xua})}"
         response, payload = await self._request_json(
@@ -133,6 +148,13 @@ class TapTapLoginProvider(QRLoginProvider):
         expires_in = self._positive_int(
             data.get("expires_in"), self.QR_EXPIRES_IN_SECONDS, maximum=600
         )
+        self._poll_interval = float(
+            self._positive_int(
+                data.get("interval"),
+                int(self.DEFAULT_POLL_INTERVAL_SECONDS),
+                maximum=int(self.MAX_POLL_INTERVAL_SECONDS),
+            )
+        )
         try:
             image_bytes = render_login_qr_png(qrcode_url)
         except (OSError, ValueError) as exc:
@@ -153,6 +175,7 @@ class TapTapLoginProvider(QRLoginProvider):
             Current login state and the website credential after confirmation.
         """
         session_id, device_code = self._parse_session_key(session_key)
+        await self._wait_for_poll_slot()
         url = (
             f"{self.DEVICE_CODE_LOGIN_URL}?"
             f"{urlencode({'X-UA': self._accounts_xua})}"
@@ -167,6 +190,10 @@ class TapTapLoginProvider(QRLoginProvider):
                 "session_type": "taptap",
             },
         )
+        if response.status_code >= 500:
+            self._schedule_poll_delay(self._next_transient_backoff())
+            return LoginPollResult(LoginPollState.WAITING)
+        self._server_error_backoff = 0.0
         data = payload.get("data")
         error = (
             str(data.get("error") or "")
@@ -180,12 +207,13 @@ class TapTapLoginProvider(QRLoginProvider):
             return LoginPollResult(LoginPollState.SUCCESS, cookie_header)
         if error == "authorization_waiting":
             return LoginPollResult(LoginPollState.SCANNED)
+        if error == "slow_down":
+            self._honor_slow_down(data)
+            return LoginPollResult(LoginPollState.WAITING)
         if error in self._WAITING_ERRORS:
             return LoginPollResult(LoginPollState.WAITING)
         if error in self._EXPIRED_ERRORS:
             return LoginPollResult(LoginPollState.EXPIRED)
-        if response.status_code >= 500:
-            raise PlatformLoginError("TapTap 登录服务暂时不可用。")
         raise PlatformLoginError("TapTap 扫码登录失败，请重新获取二维码。")
 
     async def get_current_user(self, cookie_header: str) -> PlatformUser | None:
@@ -210,19 +238,19 @@ class TapTapLoginProvider(QRLoginProvider):
             "Cookie": cookie_header,
         }
         response = await self._client.get(url, headers=headers)
-        if response.status_code == 401:
-            raise TapTapCredentialsRejected("TapTap 登录态已失效。")
-        response.raise_for_status()
         try:
-            payload = json.loads(response.content)
+            decoded = json.loads(response.content)
         except (UnicodeDecodeError, json.JSONDecodeError):
+            decoded = None
+        payload = decoded if isinstance(decoded, dict) else None
+        error = self._payload_error(payload) if payload is not None else ""
+        if response.status_code == 401 or error in self._AUTH_REJECTED_ERRORS:
+            raise TapTapCredentialsRejected("TapTap 登录态已失效。")
+        if response.status_code >= 400:
+            response.raise_for_status()
+        if payload is None:
             return None
-        if not isinstance(payload, dict):
-            return None
-        error = self._payload_error(payload)
         if payload.get("success") is False or error:
-            if error in {"access_denied", "unauthenticated", "unauthorized"}:
-                raise TapTapCredentialsRejected("TapTap 登录态已失效。")
             return None
         data = payload.get("data")
         if not isinstance(data, dict):
@@ -259,6 +287,7 @@ class TapTapLoginProvider(QRLoginProvider):
             raise PlatformLoginError(
                 f"TapTap 网页登录初始化失败（HTTP {start.status_code}）。"
             )
+        anonymous_session = self._site_cookie_value("TAPTAP_SESSION")
         oauth_params = self._parse_authorize_url(start.headers.get("location"))
         state = oauth_params["state"]
         original_query = urlencode(oauth_params)
@@ -296,7 +325,7 @@ class TapTapLoginProvider(QRLoginProvider):
             raise PlatformLoginError(
                 f"TapTap 网页登录回调失败（HTTP {callback.status_code}）。"
             )
-        return self._site_cookie_header()
+        return self._site_cookie_header(anonymous_session=anonymous_session)
 
     async def _approve_oauth(
         self,
@@ -359,6 +388,8 @@ class TapTapLoginProvider(QRLoginProvider):
         **kwargs,
     ) -> tuple[httpx.Response, dict]:
         response = await self._client.request(method, url, headers=headers, **kwargs)
+        if response.status_code >= 500:
+            return response, {}
         try:
             raw = await read_login_response_body(
                 response, limit=self.MAX_RESPONSE_BYTES, platform="TapTap"
@@ -397,7 +428,59 @@ class TapTapLoginProvider(QRLoginProvider):
             raise PlatformLoginError("TapTap 登录会话无效，请重新获取二维码。")
         return session_id, device_code
 
-    def _site_cookie_header(self) -> str:
+    async def _sleep(self, delay: float) -> None:
+        await asyncio.sleep(delay)
+
+    async def _wait_for_poll_slot(self) -> None:
+        loop = asyncio.get_running_loop()
+        delay = self._next_poll_at - loop.time()
+        self._next_poll_at = 0.0
+        if delay > 0:
+            await self._sleep(delay)
+
+    def _schedule_poll_delay(self, delay: float) -> None:
+        loop = asyncio.get_running_loop()
+        self._next_poll_at = max(self._next_poll_at, loop.time() + delay)
+
+    def _honor_slow_down(self, data: object) -> None:
+        interval = 0
+        if isinstance(data, dict):
+            interval = self._positive_int(
+                data.get("interval"), 0, maximum=int(self.MAX_POLL_INTERVAL_SECONDS)
+            )
+        if interval:
+            self._poll_interval = max(self._poll_interval, float(interval))
+        else:
+            self._poll_interval = min(
+                self.MAX_POLL_INTERVAL_SECONDS,
+                self._poll_interval + self.SLOW_DOWN_STEP_SECONDS,
+            )
+        self._schedule_poll_delay(self._poll_interval)
+
+    def _next_transient_backoff(self) -> float:
+        self._server_error_backoff = min(
+            self.MAX_TRANSIENT_BACKOFF_SECONDS,
+            max(
+                self.TRANSIENT_BACKOFF_SECONDS,
+                self._server_error_backoff * 2,
+            ),
+        )
+        return self._server_error_backoff
+
+    def _site_cookie_value(self, name: str) -> str:
+        for cookie in self._client.cookies.jar:
+            if cookie.name != name or cookie.is_expired():
+                continue
+            if not self._domain_applies_to_site(cookie.domain):
+                continue
+            if not self._path_applies_to_site(cookie.path):
+                continue
+            value = cookie.value
+            if isinstance(value, str) and is_safe_cookie_value(value):
+                return value
+        return ""
+
+    def _site_cookie_header(self, *, anonymous_session: str = "") -> str:
         values: dict[str, str] = {}
         for cookie in self._client.cookies.jar:
             if cookie.name in self._IGNORED_COOKIE_NAMES or cookie.is_expired():
@@ -410,6 +493,8 @@ class TapTapLoginProvider(QRLoginProvider):
             if isinstance(value, str) and is_safe_cookie_value(value):
                 values[cookie.name] = value
         if any(name not in values for name in self.required_cookies):
+            return ""
+        if anonymous_session and values.get("TAPTAP_SESSION") == anonymous_session:
             return ""
         return "; ".join(f"{name}={value}" for name, value in values.items())
 
@@ -525,7 +610,7 @@ class TapTapLoginProvider(QRLoginProvider):
         return " ".join(scopes) or TapTapLoginProvider.WEB_SCOPE
 
     @classmethod
-    def _parse_user(cls, data: dict) -> PlatformUser:
+    def _parse_user(cls, data: dict) -> PlatformUser | None:
         profile = data
         for key in ("user", "profile", "account"):
             nested = data.get(key)
@@ -547,6 +632,8 @@ class TapTapLoginProvider(QRLoginProvider):
             if isinstance(value, str) and value.strip():
                 display_name = value.strip()[:200]
                 break
+        if not user_id and not display_name:
+            return None
         return PlatformUser(user_id=user_id, display_name=display_name)
 
     @staticmethod
