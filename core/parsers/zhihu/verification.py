@@ -29,8 +29,34 @@ class ZhihuVerification:
     TIMEOUT_SECONDS = 300
     MAX_RESPONSE_BYTES = 64 * 1024
     HARD_BLOCK_TYPES = frozenset(
-        {"abuseip", "imfrozen", "V9N5K7", "F3G8B2", "T2Y5H9", "J6P8S3"}
+        {
+            "abuseip",
+            "imfrozen",
+            "R7Y4A9",
+            "V9N5K7",
+            "F3G8B2",
+            "T2Y5H9",
+            "J6P8S3",
+            "U4E3Z1",
+            "B8F2T6",
+            "L7K9D5",
+            "G3C6M2",
+            "R2T6S9",
+        }
     )
+    HARD_BLOCK_MESSAGES = {
+        "imfrozen": "知乎提示当前账号被限制，请通过官方渠道申诉后再试。",
+        "R7Y4A9": "知乎提示该账号因异常行为被暂时限制使用，请稍后重试。",
+        "V9N5K7": "知乎提示当前网络环境异常，已被暂时限制使用，请更换网络后重试。",
+        "F3G8B2": "知乎提示当前出口 IP 存在异常，已被暂时限制使用，请更换网络后重试。",
+        "T2Y5H9": "知乎提示请求参数异常，请升级客户端或稍后重试。",
+        "J6P8S3": "知乎提示账号存在异常访问行为，会员内容访问权限被暂停。",
+        "U4E3Z1": "知乎要求登录后再继续访问，请完成扫码登录。",
+        "B8F2T6": "知乎提示账号操作频率过快，请稍后重试。",
+        "L7K9D5": "知乎提示当前 IP 操作频率过快，请稍后重试。",
+        "G3C6M2": "知乎提示当前请求存在异常，本次访问被暂时限制。",
+        "R2T6S9": "知乎提示当前请求存在异常，本次访问被暂时限制。",
+    }
     SCRIPT_HOSTS = frozenset({"cstaticdun.126.net", "captcha.zhihu.com"})
 
     def __init__(self, provider, redirect_url: str) -> None:
@@ -123,20 +149,59 @@ class ZhihuVerification:
         async with self._lock:
             if self._future.done():
                 return {"success": False, "message": "知乎安全验证已完成。"}
+            captcha_accepted = False
             try:
                 verified = await self._verify_ticket(cleaned)
                 if not verified:
                     return {"success": False, "message": "验证未通过，请重试。"}
-                await self._post_appeal()
-                status = await self._get_appeal_status()
-                if not self._is_unblocked(status):
-                    message = self._hard_block_message(status) or "平台仍要求完成验证，请重试。"
-                    return {"success": False, "message": message}
+                captcha_accepted = True
             except PlatformLoginError as exc:
                 return {"success": False, "message": str(exc)}
             except (httpx.HTTPError, ValueError, OSError) as exc:
                 logger.warning("Zhihu verification submit failed (%s)", type(exc).__name__)
                 return {"success": False, "message": "知乎安全验证请求失败，请稍后重试。"}
+            # Zhihu's own page closes the captcha popup as soon as captcha.zhihu.com
+            # accepts the ticket, then posts the appeal and polls its status.
+            # Mirror that: a ticket accepted by the captcha service must close the
+            # widget even if the follow-up appeal is rejected.
+            appeal_payload: dict = {}
+            appeal_error = ""
+            try:
+                appeal_payload = await self._post_appeal()
+            except PlatformLoginError as exc:
+                appeal_error = str(exc)
+            except (httpx.HTTPError, ValueError, OSError) as exc:
+                logger.warning("Zhihu verification appeal failed (%s)", type(exc).__name__)
+                appeal_error = "知乎安全验证请求失败，请稍后重试。"
+            try:
+                status = await self._get_appeal_status()
+            except PlatformLoginError as exc:
+                status = {}
+                appeal_error = appeal_error or str(exc)
+            except (httpx.HTTPError, ValueError, OSError) as exc:
+                logger.warning("Zhihu verification status failed (%s)", type(exc).__name__)
+                status = {}
+                appeal_error = appeal_error or "知乎安全验证请求失败，请稍后重试。"
+            if not (self._is_unblocked(appeal_payload) or self._is_unblocked(status)):
+                logger.warning(
+                    "Zhihu verification still blocked (post_code=%s, post_error=%s, "
+                    "block_level=%s, block_type=%s)",
+                    appeal_payload.get("code"),
+                    appeal_payload.get("error"),
+                    self._field(status, "block_level", "blockLevel"),
+                    self._block_type(status) or "unknown",
+                )
+                message = (
+                    self._response_message(appeal_payload)
+                    or appeal_error
+                    or self._hard_block_message(status)
+                    or "平台仍要求完成验证，请重试。"
+                )
+                return {
+                    "success": False,
+                    "message": message,
+                    "captcha_accepted": True,
+                }
             self.available = False
             if not self._future.done():
                 self._future.set_result(None)
@@ -169,7 +234,7 @@ class ZhihuVerification:
         }
         return await self._request_json("GET", url, headers=headers)
 
-    async def _post_appeal(self) -> None:
+    async def _post_appeal(self) -> dict:
         headers = {
             **self._provider._request_headers(self.APPEAL_URL),
             "Content-Type": "application/json",
@@ -177,7 +242,7 @@ class ZhihuVerification:
             "Origin": "https://www.zhihu.com",
             "Accept": "application/json, text/plain, */*",
         }
-        await self._request_json(
+        return await self._request_json(
             "POST",
             self.APPEAL_URL,
             headers=headers,
@@ -308,11 +373,26 @@ class ZhihuVerification:
     @classmethod
     def _hard_block_message(cls, payload: dict) -> str:
         block_type = cls._block_type(payload)
+        if block_type not in cls.HARD_BLOCK_TYPES:
+            return ""
         if block_type == "abuseip":
             return (
                 "知乎拒绝了当前网络出口 IP（abuseip），该限制无法通过验证码解除。"
                 "请关闭代理或切换网络后重试，或联系知乎 antispam@zhihu.com。"
             )
-        if block_type == "imfrozen":
-            return "知乎提示当前账号被限制，请通过官方渠道申诉后再试。"
-        return "知乎提示当前网络或账号已被限制，请更换网络或联系知乎处理。"
+        return cls.HARD_BLOCK_MESSAGES.get(
+            block_type,
+            "知乎提示当前网络或账号已被限制，请更换网络或联系知乎处理。",
+        )
+
+    @classmethod
+    def _response_message(cls, payload: dict) -> str:
+        error = payload.get("error")
+        if isinstance(error, dict):
+            message = error.get("message")
+            if isinstance(message, str) and message.strip():
+                return message.strip()
+        message = payload.get("message")
+        if isinstance(message, str) and message.strip():
+            return message.strip()
+        return ""

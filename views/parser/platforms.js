@@ -40,6 +40,7 @@ export function setupPlatformManagement(onPlatformsChanged) {
   let verificationHandle;
   let verificationToken = 0;
   let verificationSubmitted = false;
+  let verificationNeedsRefresh = false;
   let verificationObserver;
   let subscription;
   let loginAttempt = 0;
@@ -60,6 +61,7 @@ export function setupPlatformManagement(onPlatformsChanged) {
   function cleanupVerification() {
     verificationToken++;
     verificationSubmitted = false;
+    verificationNeedsRefresh = false;
     verificationObserver?.disconnect();
     verificationObserver = undefined;
     if (verificationHandle) {
@@ -166,6 +168,29 @@ export function setupPlatformManagement(onPlatformsChanged) {
     }
   }
 
+  function hideVerificationWidget() {
+    try { verificationHandle?.close?.(); } catch {}
+    document.querySelectorAll(".yidun_popup").forEach((node) => {
+      const display = node.style.display || "";
+      if (!/display\s*:\s*none/i.test(display)) {
+        node.dataset.parserVerificationHidden = "true";
+        node.style.display = "none";
+      }
+    });
+  }
+
+  function showVerificationWidget() {
+    document.querySelectorAll(".yidun_popup[data-parser-verification-hidden]").forEach((node) => {
+      node.style.removeProperty("display");
+      delete node.dataset.parserVerificationHidden;
+    });
+    if (verificationNeedsRefresh) {
+      verificationNeedsRefresh = false;
+      try { verificationHandle?.refresh?.(); } catch {}
+    }
+    try { verificationHandle?.show?.(); } catch {}
+  }
+
   function showVerificationError(message) {
     verificationError.textContent = message || t("verificationFailed");
     verificationError.hidden = false;
@@ -225,8 +250,15 @@ export function setupPlatformManagement(onPlatformsChanged) {
               if (token !== verificationToken) return;
               if (outcome?.success) {
                 verificationStart.hidden = true;
+                hideVerificationWidget();
               } else {
                 verificationSubmitted = false;
+                if (outcome?.captcha_accepted) {
+                  // Zhihu closes its captcha popup once the captcha service
+                  // accepts the ticket, even if the follow-up appeal fails.
+                  verificationNeedsRefresh = true;
+                  hideVerificationWidget();
+                }
                 showVerificationError(outcome?.message);
               }
             }).catch(() => {
@@ -519,9 +551,7 @@ export function setupPlatformManagement(onPlatformsChanged) {
     cookiePlatform = undefined;
     showCookieError();
   });
-  verificationStart.addEventListener("click", () => {
-    try { verificationHandle?.show?.(); } catch {}
-  });
+  verificationStart.addEventListener("click", showVerificationWidget);
   retry.addEventListener("click", startLogin);
   loginDialog.addEventListener("close", () => {
     stopLogin();

@@ -309,10 +309,15 @@ async def test_zhihu_verification_completes_inside_plugin_page(make_parser_confi
                 assert json.loads(request.content) == {"session": "abc12345"}
                 state["appeal_posted"] = True
                 return httpx.Response(200, request=request, json={"code": 0})
+            # The status endpoint can still lag behind the accepted appeal;
+            # Zhihu's own page treats POST code == 0 as unblocked as well.
             return httpx.Response(
                 200,
                 request=request,
-                json={"block_level": 0 if state["appeal_posted"] else 1},
+                json={
+                    "block_level": 1,
+                    "redirect_url": "/account/unhuman?type=S6E3V1&session=abc12345",
+                },
             )
         if request.url.host == "captcha.zhihu.com" and path == "/api/v1/captcha":
             assert request.headers["x-zse-93"] == "101_3_3.0"
@@ -351,6 +356,171 @@ async def test_zhihu_verification_completes_inside_plugin_page(make_parser_confi
         assert len(payload["scripts"]) == 2
         assert await verification.submit("ne-ticket") == {"success": True}
         await asyncio.wait_for(verification.wait(), 1)
+
+
+@pytest.mark.asyncio
+async def test_zhihu_verification_keeps_captcha_closed_when_appeal_blocked(
+    make_parser_config,
+):
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/signin":
+            return httpx.Response(
+                302,
+                request=request,
+                headers={
+                    "Location": "https://www.zhihu.com/account/unhuman"
+                    "?type=S6E3V1&session=abc12345"
+                },
+            )
+        if path == "/udid":
+            return httpx.Response(
+                200,
+                request=request,
+                headers=[
+                    ("Set-Cookie", "d_c0=dc0-value|123; Domain=.zhihu.com; Path=/")
+                ],
+                text="device-id",
+            )
+        if path == "/api/v3/oauth/captcha":
+            return httpx.Response(
+                200,
+                request=request,
+                headers=[
+                    ("Set-Cookie", "_xsrf=xsrf-value; Domain=.zhihu.com; Path=/")
+                ],
+                json={"show_captcha": False},
+            )
+        if path == "/api/v4/anticrawl/new_captcha_appeal":
+            if request.method == "POST":
+                return httpx.Response(
+                    200,
+                    request=request,
+                    json={
+                        "error": {
+                            "code": 287,
+                            "message": "验证失败，请稍后重试",
+                            "name": "OwlCustomException",
+                        }
+                    },
+                )
+            return httpx.Response(
+                200,
+                request=request,
+                json={
+                    "block_level": 1,
+                    "redirect_url": "/account/unhuman?type=S6E3V1&session=abc12345",
+                },
+            )
+        if request.url.host == "captcha.zhihu.com" and path == "/api/v1/captcha":
+            if request.method == "POST":
+                return httpx.Response(
+                    200,
+                    request=request,
+                    json={
+                        "script": [
+                            "https://cstaticdun.126.net/load.min.js",
+                            "https://captcha.zhihu.com/api/v1/captcha/js"
+                            "?appId=lsxNQs26Wva2&captchaId=test-id"
+                            "&sessionId=captcha-session",
+                        ]
+                    },
+                )
+            return httpx.Response(200, request=request, json={"success": True})
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = ZhihuLoginProvider(make_parser_config("zhihu"), client=client)
+        with pytest.raises(PlatformVerificationRequired) as exc_info:
+            await provider.create_qr_challenge()
+        verification = exc_info.value.verification
+        assert verification is not None
+        outcome = await verification.submit("ne-ticket")
+    assert outcome == {
+        "success": False,
+        "message": "验证失败，请稍后重试",
+        "captcha_accepted": True,
+    }
+    assert verification._hard_block_message(
+        {"redirect_url": "/account/unhuman?type=S6E3V1"}
+    ) == ""
+
+
+@pytest.mark.asyncio
+async def test_zhihu_verification_reports_only_real_hard_block_message(
+    make_parser_config,
+):
+    state = {"appeal_posted": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/signin":
+            return httpx.Response(
+                302,
+                request=request,
+                headers={
+                    "Location": "https://www.zhihu.com/account/unhuman"
+                    "?type=S6E3V1&session=abc12345"
+                },
+            )
+        if path == "/udid":
+            return httpx.Response(
+                200,
+                request=request,
+                headers=[
+                    ("Set-Cookie", "d_c0=dc0-value|123; Domain=.zhihu.com; Path=/")
+                ],
+                text="device-id",
+            )
+        if path == "/api/v3/oauth/captcha":
+            return httpx.Response(
+                200,
+                request=request,
+                headers=[
+                    ("Set-Cookie", "_xsrf=xsrf-value; Domain=.zhihu.com; Path=/")
+                ],
+                json={"show_captcha": False},
+            )
+        if path == "/api/v4/anticrawl/new_captcha_appeal":
+            if request.method == "POST":
+                state["appeal_posted"] = True
+                return httpx.Response(200, request=request, json={})
+            block_type = "V9N5K7" if state["appeal_posted"] else "S6E3V1"
+            return httpx.Response(
+                200,
+                request=request,
+                json={
+                    "block_level": 1,
+                    "redirect_url": f"/account/unhuman?type={block_type}&session=abc12345",
+                },
+            )
+        if request.url.host == "captcha.zhihu.com" and path == "/api/v1/captcha":
+            if request.method == "POST":
+                return httpx.Response(
+                    200,
+                    request=request,
+                    json={
+                        "script": [
+                            "https://cstaticdun.126.net/load.min.js",
+                            "https://captcha.zhihu.com/api/v1/captcha/js"
+                            "?appId=lsxNQs26Wva2&captchaId=test-id"
+                            "&sessionId=captcha-session",
+                        ]
+                    },
+                )
+            return httpx.Response(200, request=request, json={"success": True})
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = ZhihuLoginProvider(make_parser_config("zhihu"), client=client)
+        with pytest.raises(PlatformVerificationRequired) as exc_info:
+            await provider.create_qr_challenge()
+        verification = exc_info.value.verification
+        assert verification is not None
+        outcome = await verification.submit("ne-ticket")
+    assert outcome["success"] is False
+    assert outcome["captcha_accepted"] is True
+    assert "网络环境异常" in outcome["message"]
 
 
 @pytest.mark.asyncio
