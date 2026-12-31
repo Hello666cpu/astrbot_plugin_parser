@@ -172,18 +172,15 @@ export function setupPlatformManagement(onPlatformsChanged) {
   }
 
   function extractVerificationTicket(result) {
-    // NECaptcha onVerify passes (null, { validate }); Zhihu's ZS_CAP wrapper
-    // returns { type: "ne", result: { validate } }, while other providers may
-    // return the ticket string directly.
+    // Zhihu's anti-crawl flow submits JSON.stringify(result.result) where
+    // result.result is the NECaptcha payload object ({ validate: "..." });
+    // ZS_CAP wraps onVerify(null, { validate }) as { type: "ne", result: {...} }.
     const value = result && typeof result === "object" && "result" in result
       ? result.result : result;
     if (typeof value === "string") return value.trim();
-    for (const candidate of [value, result]) {
-      if (!candidate || typeof candidate !== "object") continue;
-      for (const key of ["validate", "token", "ticket"]) {
-        const ticket = candidate[key];
-        if (typeof ticket === "string" && ticket.trim()) return ticket.trim();
-      }
+    if (value && typeof value === "object") {
+      const serialized = JSON.stringify(value);
+      return serialized && serialized !== "{}" ? serialized : "";
     }
     return "";
   }
