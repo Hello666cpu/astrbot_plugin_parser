@@ -1129,6 +1129,12 @@
                         "description": "使用代理",
                         "type": "bool",
                         "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "选填",
+                        "type": "text",
+                        "default": ""
                     }
                 }
             },
@@ -1639,7 +1645,8 @@
             {
                 "__template_key": "taptap",
                 "enable": false,
-                "use_proxy": false
+                "use_proxy": false,
+                "cookies": ""
             },
             {
                 "__template_key": "coolapk",

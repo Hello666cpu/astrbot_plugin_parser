@@ -230,9 +230,11 @@ WebUI 从链接指向的回帖页继续向后加载。
 
 支持免登录搜索社区动态和视频帖。搜索候选沿用 TapTap 返回的顺序，选中后预览动态正文、媒体和评论。封面按需加载。
 
+支持使用 TapTap App 扫描二维码登录网页版，登录后保存网站 Cookie，并在解析和搜索请求中携带登录态。
+
 评论和回复中以普通文字返回的 `[表情_…]` 标记使用 TapTap 网页端内置表情映射，未知标记保留原文。
 
-实现见 [taptap.py](core/parsers/taptap.py)。测试见 [解析与搜索](tests/parsers/test_taptap.py)。
+实现见 [taptap/](core/parsers/taptap/)。测试见 [解析与搜索](tests/parsers/test_taptap.py)、[扫码登录](tests/parsers/taptap/test_login.py)。
 
 ## 酷安
 

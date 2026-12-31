@@ -11,10 +11,10 @@ from aiohttp import ClientError
 
 from astrbot.api import logger
 
-from ..config import PluginConfig
-from ..downloaders import AiohttpDownloader, YtDlpDownloader
-from ..exception import ContentUnavailableError, ParseException
-from ..models import (
+from ...config import PluginConfig
+from ...downloaders import AiohttpDownloader, YtDlpDownloader
+from ...exception import ContentUnavailableError, ParseException
+from ...models import (
     Author,
     Comment,
     Content,
@@ -28,12 +28,14 @@ from ..models import (
     TextContent,
     VideoContent,
 )
-from ..utils.comments import catalog_comment_body, parse_comment_count
-from ..utils.markdown import escape_markdown
-from ..utils.media_files import generate_file_name
-from ..utils.url import is_trusted_https_url
-from ..utils.webpage import fetch_public_page
-from .base import BaseParser, handle
+from ...utils.comments import catalog_comment_body, parse_comment_count
+from ...utils.cookie import CookieJar
+from ...utils.markdown import escape_markdown
+from ...utils.media_files import generate_file_name
+from ...utils.url import is_trusted_https_url
+from ...utils.webpage import fetch_public_page
+from ..base import BaseParser, handle
+from .login import TapTapLogin, TapTapLoginProvider
 
 _TAPTAP_URL = (
     r"(?<![\w.@/-])https?://(?:www\.)?taptap\.(?:cn|com)/"
@@ -127,6 +129,10 @@ class TapTapParser(BaseParser):
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
+        self.cookiejar = CookieJar(config, config.parser.taptap, domain="taptap.cn")
+        login = TapTapLogin(config, TapTapLoginProvider)
+        self.login_flow = login.run
+        self.check_login = login.check
         self.downloader = AiohttpDownloader(config, proxy=self.proxy)
         self._resources.push_async_callback(self.downloader.close)
         self.ytdlp = YtDlpDownloader(config, proxy=self.proxy)
@@ -425,11 +431,14 @@ class TapTapParser(BaseParser):
 
     async def _fetch(self, route: str, **params: str) -> dict[str, Any]:
         query = urlencode({**params, "X-UA": _WEB_CLIENT})
+        headers = dict(_WEB_HEADERS)
+        if cookies := self.cookiejar.cookies_str:
+            headers["Cookie"] = cookies
         raw, _ = await fetch_public_page(
             self.session,
             f"{_WEB_ORIGIN}/webapiv2/{route}?{query}",
             ("taptap.cn",),
-            headers=_WEB_HEADERS,
+            headers=headers,
         )
         try:
             payload = json.loads(raw)
