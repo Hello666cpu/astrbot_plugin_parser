@@ -7,6 +7,7 @@ import pytest
 
 from data.plugins.astrbot_plugin_parser.core.login.base import (
     LoginPollState,
+    PlatformLoginError,
     PlatformVerificationRequired,
 )
 from data.plugins.astrbot_plugin_parser.core.parsers.zhihu import ZhihuParser
@@ -175,6 +176,92 @@ async def test_zhihu_qr_login_reports_verification_redirect(make_parser_config):
             headers={
                 "Location": "https://www.zhihu.com/account/unhuman?type=S6E3V1"
             },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = ZhihuLoginProvider(make_parser_config("zhihu"), client=client)
+        with pytest.raises(PlatformVerificationRequired):
+            await provider.create_qr_challenge()
+
+
+@pytest.mark.asyncio
+async def test_zhihu_qr_login_reports_rate_limit_from_signin(make_parser_config):
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/signin"
+        return httpx.Response(
+            429,
+            request=request,
+            headers={"Retry-After": "60"},
+            json={"error": "too many requests"},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = ZhihuLoginProvider(make_parser_config("zhihu"), client=client)
+        with pytest.raises(PlatformLoginError, match="频繁") as exc_info:
+            await provider.create_qr_challenge()
+    assert not isinstance(exc_info.value, PlatformVerificationRequired)
+
+
+@pytest.mark.asyncio
+async def test_zhihu_qr_login_reports_rate_limit_from_bootstrap(make_parser_config):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/signin":
+            return httpx.Response(200, request=request, text="<html>signin</html>")
+        assert request.method == "POST" and request.url.path == "/udid"
+        return httpx.Response(403, request=request, text="操作过于频繁，请稍后再试")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = ZhihuLoginProvider(make_parser_config("zhihu"), client=client)
+        with pytest.raises(PlatformLoginError, match="频繁") as exc_info:
+            await provider.create_qr_challenge()
+    assert not isinstance(exc_info.value, PlatformVerificationRequired)
+
+
+@pytest.mark.asyncio
+async def test_zhihu_qr_login_reports_rate_limit_from_qr_request(make_parser_config):
+    def handler(request: httpx.Request) -> httpx.Response:
+        bootstrap = bootstrap_step(request)
+        if bootstrap is not None:
+            return bootstrap
+        assert request.url.path == "/api/v3/account/api/login/qrcode"
+        return httpx.Response(
+            429,
+            request=request,
+            json={"error": {"message": "请求过于频繁"}},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = ZhihuLoginProvider(make_parser_config("zhihu"), client=client)
+        with pytest.raises(PlatformLoginError, match="频繁") as exc_info:
+            await provider.create_qr_challenge()
+    assert not isinstance(exc_info.value, PlatformVerificationRequired)
+
+
+@pytest.mark.asyncio
+async def test_zhihu_qr_login_reports_plain_403_without_verification_prompt(
+    make_parser_config,
+):
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/signin"
+        return httpx.Response(403, request=request, text="<html>forbidden</html>")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = ZhihuLoginProvider(make_parser_config("zhihu"), client=client)
+        with pytest.raises(PlatformLoginError, match="HTTP 403") as exc_info:
+            await provider.create_qr_challenge()
+    assert not isinstance(exc_info.value, PlatformVerificationRequired)
+
+
+@pytest.mark.asyncio
+async def test_zhihu_qr_login_keeps_verification_prompt_for_captcha_403(
+    make_parser_config,
+):
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/signin"
+        return httpx.Response(
+            403,
+            request=request,
+            text='<html><div id="captcha"></div></html>',
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:

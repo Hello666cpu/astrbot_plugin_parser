@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Mapping
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -52,6 +53,16 @@ class ZhihuLoginProvider(QRLoginProvider):
     COOKIE_NAMES = ("z_c0", "d_c0")
     LOGIN_HOST_SUFFIXES = ("zhihu.com",)
     RISK_CONTROL_CODES = frozenset({40321, 410001})
+    RATE_LIMIT_MARKERS = (
+        "rate limit",
+        "too many requests",
+        "请求过于频繁",
+        "请求频繁",
+        "操作过于频繁",
+        "操作频繁",
+        "访问过于频繁",
+        "限流",
+    )
     USER_AGENT = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -204,7 +215,16 @@ class ZhihuLoginProvider(QRLoginProvider):
                         current_url = redirect_url
                         continue
                     if response.status_code in {401, 403, 429}:
-                        raise self._verification_error()
+                        content = await read_login_response_body(
+                            response,
+                            limit=self.MAX_BOOTSTRAP_RESPONSE_BYTES,
+                            platform=self.display_name,
+                        )
+                        raise self._http_status_error(
+                            response.status_code,
+                            content=content,
+                            headers=response.headers,
+                        )
                     response.raise_for_status()
                     prefix = bytearray()
                     total_bytes = 0
@@ -257,7 +277,11 @@ class ZhihuLoginProvider(QRLoginProvider):
                     platform=self.display_name,
                 )
                 if response.status_code in {401, 403, 429}:
-                    raise self._verification_error()
+                    raise self._http_status_error(
+                        response.status_code,
+                        content=content,
+                        headers=response.headers,
+                    )
                 if response.status_code == 200:
                     content_type = response.headers.get("Content-Type", "").lower()
                     if "text/html" in content_type or content.lstrip().startswith(b"<"):
@@ -311,7 +335,11 @@ class ZhihuLoginProvider(QRLoginProvider):
                 )
                 content_type = response.headers.get("Content-Type", "").lower()
                 if response.status_code in {401, 403, 429}:
-                    raise self._verification_error()
+                    raise self._http_status_error(
+                        response.status_code,
+                        content=content,
+                        headers=response.headers,
+                    )
                 if (
                     response.status_code == 400
                     and method == "POST"
@@ -488,6 +516,58 @@ class ZhihuLoginProvider(QRLoginProvider):
             "知乎登录触发了平台人机或设备验证，"
             "当前私聊流程无法继续，请稍后重试或手工配置 Cookies。"
         )
+
+    @staticmethod
+    def _rate_limit_error() -> PlatformLoginError:
+        return PlatformLoginError("知乎登录请求过于频繁，请稍后重试。")
+
+    @classmethod
+    def _http_status_error(
+        cls,
+        status_code: int,
+        *,
+        content: bytes = b"",
+        headers: Mapping[str, str] | None = None,
+    ) -> PlatformLoginError:
+        if status_code == 429:
+            return cls._rate_limit_error()
+        if status_code in {401, 403}:
+            if cls._content_requires_verification(content):
+                return cls._verification_error()
+            if status_code == 403 and (
+                (headers is not None and headers.get("Retry-After"))
+                or cls._looks_like_rate_limit(content)
+            ):
+                return cls._rate_limit_error()
+            if status_code == 401:
+                return PlatformLoginError(
+                    "知乎登录请求未通过认证（HTTP 401），"
+                    "请稍后重试或手工配置 Cookies。"
+                )
+            return PlatformLoginError(
+                "知乎登录请求被拒绝（HTTP 403），"
+                "请稍后重试或手工配置 Cookies。"
+            )
+        return PlatformLoginError(
+            f"知乎登录请求失败（HTTP {status_code}），请稍后重试。"
+        )
+
+    @classmethod
+    def _content_requires_verification(cls, content: bytes) -> bool:
+        if cls._looks_like_verification_page(content):
+            return True
+        try:
+            payload = json.loads(content)
+        except (TypeError, ValueError):
+            return False
+        return isinstance(payload, dict) and cls._requires_verification(payload)
+
+    @classmethod
+    def _looks_like_rate_limit(cls, content: bytes) -> bool:
+        if not content:
+            return False
+        lowered = content[:8192].decode("utf-8", "ignore").lower()
+        return any(marker in lowered for marker in cls.RATE_LIMIT_MARKERS)
 
     @classmethod
     def _is_trusted_https_url(cls, url: str) -> bool:
