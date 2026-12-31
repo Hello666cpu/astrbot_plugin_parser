@@ -39,6 +39,7 @@ export function setupPlatformManagement(onPlatformsChanged) {
   let activeVerification;
   let verificationHandle;
   let verificationToken = 0;
+  let verificationObserver;
   let subscription;
   let loginAttempt = 0;
 
@@ -57,10 +58,13 @@ export function setupPlatformManagement(onPlatformsChanged) {
 
   function cleanupVerification() {
     verificationToken++;
+    verificationObserver?.disconnect();
+    verificationObserver = undefined;
     if (verificationHandle) {
       try { verificationHandle.close?.(); } catch {}
       verificationHandle = undefined;
     }
+    document.querySelectorAll(".yidun_popup").forEach((node) => node.remove());
     activeVerification = undefined;
     verificationWidget.replaceChildren();
     verificationStart.hidden = true;
@@ -93,6 +97,73 @@ export function setupPlatformManagement(onPlatformsChanged) {
     });
   }
 
+  function installSandboxCompatibility() {
+    let sandboxed = false;
+    try {
+      void document.cookie;
+    } catch {
+      sandboxed = true;
+      // AstrBot mounts plugin pages in a sandboxed iframe without
+      // allow-same-origin, so document.cookie throws SecurityError there.
+      const jar = new Map();
+      Object.defineProperty(document, "cookie", {
+        configurable: true,
+        get() {
+          return [...jar.entries()].map(([name, value]) => `${name}=${value}`).join("; ");
+        },
+        set(raw) {
+          String(raw).split(";").forEach((part, index) => {
+            const item = part.trim();
+            if (!item) return;
+            if (index > 0 && /^(max-age\s*=\s*0|expires\s*=\s*thu,\s*01\s*jan\s*1970)/i.test(item)) {
+              return;
+            }
+            const eq = item.indexOf("=");
+            if (eq <= 0) return;
+            const name = item.slice(0, eq).trim();
+            const value = item.slice(eq + 1).trim();
+            jar.set(name, value);
+          });
+        },
+      });
+    }
+    if (!sandboxed) return;
+    try {
+      const iframeWindow = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "contentWindow");
+      const iframeDocument = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "contentDocument");
+      if (!iframeWindow?.get || !iframeDocument?.get) return;
+      // The captcha widget keeps native helpers in an about:blank child frame.
+      // In an opaque-origin sandbox that child frame is cross-origin, so route
+      // its window/document access to the current plugin page instead.
+      Object.defineProperty(HTMLIFrameElement.prototype, "contentWindow", {
+        configurable: true,
+        get() {
+          if (this.id === "NECaptchaSafeWindow") return window;
+          return iframeWindow.get.call(this);
+        },
+      });
+      Object.defineProperty(HTMLIFrameElement.prototype, "contentDocument", {
+        configurable: true,
+        get() {
+          if (this.id === "NECaptchaSafeWindow") return document;
+          return iframeDocument.get.call(this);
+        },
+      });
+    } catch {}
+  }
+
+  function adoptVerificationPopup() {
+    const popups = [...document.querySelectorAll(".yidun_popup")];
+    const popup = popups.find((node) => {
+      if (node.parentElement === loginDialog) return false;
+      const style = node.getAttribute("style") || "";
+      return !/display\s*:\s*none/i.test(style);
+    });
+    if (popup) {
+      loginDialog.append(popup);
+    }
+  }
+
   function showVerificationError(message) {
     verificationError.textContent = message || t("verificationFailed");
     verificationError.hidden = false;
@@ -100,6 +171,7 @@ export function setupPlatformManagement(onPlatformsChanged) {
 
   function setupVerification(payload) {
     cleanupVerification();
+    installSandboxCompatibility();
     activeVerification = payload;
     if (!payload || !payload.available) {
       if (payload?.error) showVerificationError(payload.error);
@@ -148,7 +220,15 @@ export function setupPlatformManagement(onPlatformsChanged) {
         }
         verificationHandle = handle;
         verificationStart.disabled = false;
+        verificationObserver = new MutationObserver(adoptVerificationPopup);
+        verificationObserver.observe(document.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["style", "class"],
+        });
         try { handle?.show?.(); } catch {}
+        adoptVerificationPopup();
       } catch {
         if (token !== verificationToken) return;
         verificationStart.disabled = false;
