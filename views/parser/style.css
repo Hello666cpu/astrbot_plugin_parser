@@ -914,6 +914,30 @@ dialog::backdrop { background: rgb(0 0 0 / .55); }
 .scan-dialog .dialog-heading { padding-inline-start: 18px; }
 .scan-heading h2 { overflow-wrap: anywhere; }
 .login-body { display: grid; justify-items: center; gap: 14px; padding: 20px 18px 24px; text-align: center; }
+.login-modes {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--platform-canvas);
+}
+.login-modes[hidden] { display: none; }
+.login-mode {
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.login-mode:not(:disabled):is(:hover, :focus-visible) { color: inherit; background: var(--hover-tint); }
+.login-mode[aria-pressed="true"] { color: var(--accent); background: var(--surface); border-color: var(--border); }
 .login-stage {
   display: grid;
   place-items: center;

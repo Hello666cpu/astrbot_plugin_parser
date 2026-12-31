@@ -15,6 +15,11 @@
       "result": "解析结果",
       "close": "关闭",
       "login": "扫码登录",
+      "loginModeLabel": "扫码登录方式",
+      "loginTypes": {
+        "wechat": "微信登录",
+        "app": "CSDN App 登录"
+      },
       "platformManagement": "平台管理",
       "platformDisabled": "未启用",
       "enablePlatform": "未启用，点击启用",
@@ -110,7 +115,11 @@
       "loginStates": {
         "starting": "正在生成二维码…",
         "qr_ready": "请使用平台 App 扫码",
+        "qr_ready_wechat": "请使用微信扫码登录",
+        "qr_ready_app": "请使用 CSDN App 扫码登录",
         "scanned": "已扫码，请在 App 中确认",
+        "scanned_wechat": "已扫码，请在微信中确认",
+        "scanned_app": "已扫码，请在 CSDN App 中确认",
         "success": "登录成功",
         "expired": "二维码已过期",
         "timeout": "登录超时",
