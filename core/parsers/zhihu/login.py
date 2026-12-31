@@ -27,6 +27,7 @@ from ...utils.url import (
     host_matches,
     is_trusted_https_url,
 )
+from .signature import build_zse_headers
 
 
 class ZhihuLoginProvider(QRLoginProvider):
@@ -36,6 +37,8 @@ class ZhihuLoginProvider(QRLoginProvider):
     required_cookies = ("z_c0",)
     display_name = "知乎"
     BOOTSTRAP_URL = "https://www.zhihu.com/signin"
+    UDID_URL = "https://www.zhihu.com/udid"
+    CAPTCHA_URL = "https://www.zhihu.com/api/v3/oauth/captcha?lang=cn"
     QR_GENERATE_URL = "https://www.zhihu.com/api/v3/account/api/login/qrcode"
     QR_POLL_URL_PREFIX = "https://www.zhihu.com/api/v3/account/api/login/qrcode"
     CURRENT_USER_URL = "https://www.zhihu.com/api/v4/me?include=is_realname"
@@ -45,6 +48,7 @@ class ZhihuLoginProvider(QRLoginProvider):
     MAX_BOOTSTRAP_PREFIX_BYTES = 64 * 1024
     MAX_BOOTSTRAP_REDIRECTS = 3
     BROWSER_ID_NAME = "x-du-bid"
+    XSRF_COOKIE_NAME = "_xsrf"
     COOKIE_NAMES = ("z_c0", "d_c0")
     LOGIN_HOST_SUFFIXES = ("zhihu.com",)
     RISK_CONTROL_CODES = frozenset({40321, 410001})
@@ -70,10 +74,17 @@ class ZhihuLoginProvider(QRLoginProvider):
                 "User-Agent": self.USER_AGENT,
                 "Referer": "https://www.zhihu.com/signin",
                 "Origin": "https://www.zhihu.com",
+                "Accept": "application/json, text/plain, */*",
+                "x-requested-with": "fetch",
             },
         )
-        self._browser_id = dict(parse_cookie_header(config.get_cookies(self.name))).get(
-            self.BROWSER_ID_NAME, ""
+        configured_browser_id = dict(
+            parse_cookie_header(config.get_cookies(self.name))
+        ).get(self.BROWSER_ID_NAME, "")
+        self._browser_id = (
+            configured_browser_id
+            if self._valid_browser_id(configured_browser_id)
+            else ""
         )
 
     async def create_qr_challenge(self) -> QRLoginChallenge:
@@ -82,12 +93,12 @@ class ZhihuLoginProvider(QRLoginProvider):
         Returns:
             The challenge, QR image, and lifetime.
         """
-        if not self._valid_browser_id(self._browser_id):
-            self._browser_id = await self._bootstrap_browser_id()
+        await self._bootstrap_login_session()
         payload = await self._request_payload(
             "POST",
             self.QR_GENERATE_URL,
-            headers={self.BROWSER_ID_NAME: self._browser_id},
+            headers=self._request_headers(self.QR_GENERATE_URL),
+            json_body={},
         )
         data = self._payload_data(payload)
         login_url = str(data.get("link") or "")
@@ -117,12 +128,18 @@ class ZhihuLoginProvider(QRLoginProvider):
         if self._SESSION_KEY_PATTERN.fullmatch(session_key) is None:
             raise PlatformLoginError("知乎登录会话无效，请重新发起登录。")
 
+        poll_url = f"{self.QR_POLL_URL_PREFIX}/{session_key}/scan_info"
         payload = await self._request_payload(
             "GET",
-            f"{self.QR_POLL_URL_PREFIX}/{session_key}/scan_info",
-            headers={self.BROWSER_ID_NAME: self._browser_id}
-            if self._browser_id
-            else None,
+            poll_url,
+            headers={
+                **self._request_headers(poll_url),
+                "Referer": "https://www.zhihu.com/signin?next=%2F",
+                "Accept": "*/*",
+                "sec-fetch-dest": "empty",
+                "sec-fetch-mode": "cors",
+                "sec-fetch-site": "same-origin",
+            },
         )
         data = self._payload_data(payload)
         if data.get("accessToken") or data.get("access_token"):
@@ -152,14 +169,17 @@ class ZhihuLoginProvider(QRLoginProvider):
             return None
         return PlatformUser(user_id=user_id, display_name=display_name)
 
-    async def _bootstrap_browser_id(self) -> str:
-        """Read the browser identifier issued by Zhihu.
+    async def _bootstrap_login_session(self) -> None:
+        """Load the anonymous cookies required to create a QR challenge."""
+        await self._load_signin_page()
+        await self._request_bootstrap("POST", self.UDID_URL, json_body={})
+        await self._request_bootstrap("GET", self.CAPTCHA_URL)
+        if not self._cookie_value(self.XSRF_COOKIE_NAME):
+            raise PlatformLoginError("知乎登录初始化缺少安全令牌，请稍后重试。")
 
-        Returns:
-            The issued identifier.
-        """
+    async def _load_signin_page(self) -> None:
+        """Load the signin page and follow safe same-site redirects."""
         current_url = self.BOOTSTRAP_URL
-        browser_id = ""
         try:
             for redirect_count in range(self.MAX_BOOTSTRAP_REDIRECTS + 1):
                 if not self._is_trusted_https_url(current_url):
@@ -169,19 +189,15 @@ class ZhihuLoginProvider(QRLoginProvider):
                     current_url,
                     follow_redirects=False,
                 ) as response:
-                    response_browser_id = self._browser_id_from_response(response)
-                    if response_browser_id:
-                        browser_id = response_browser_id
                     if response.is_redirect:
                         location = response.headers.get("Location", "")
                         redirect_url = urljoin(current_url, location)
+                        if self._is_verification_url(redirect_url):
+                            raise self._verification_error()
                         if (
                             redirect_count >= self.MAX_BOOTSTRAP_REDIRECTS
-                            or self._is_verification_url(redirect_url)
                             or not self._is_trusted_https_url(redirect_url)
                         ):
-                            if self._is_verification_url(redirect_url):
-                                raise self._verification_error()
                             raise PlatformLoginError(
                                 "知乎登录初始化返回了不安全的重定向。"
                             )
@@ -210,17 +226,65 @@ class ZhihuLoginProvider(QRLoginProvider):
                             prefix.extend(chunk[:remaining])
                 if self._looks_like_verification_page(bytes(prefix)):
                     raise self._verification_error()
-                if browser_id:
-                    return browser_id
-                break
+                return
         except PlatformLoginError:
             raise
         except httpx.HTTPError as exc:
             raise PlatformLoginError("知乎登录初始化请求失败，请稍后重试。") from exc
 
-        raise PlatformBrowserCookieRequired(
-            "知乎二维码登录需要官方浏览器下发的 x-du-bid。"
-        )
+        raise PlatformLoginError("知乎登录初始化重定向次数过多，请稍后重试。")
+
+    async def _request_bootstrap(
+        self,
+        method: str,
+        url: str,
+        *,
+        json_body: dict | None = None,
+    ) -> None:
+        """Call one bootstrap endpoint and keep any cookies it sets."""
+        try:
+            async with self._client.stream(
+                method,
+                url,
+                json=json_body,
+                follow_redirects=False,
+            ) as response:
+                if response.is_redirect:
+                    raise PlatformLoginError("知乎登录初始化返回了不安全的重定向。")
+                content = await read_login_response_body(
+                    response,
+                    limit=self.MAX_RESPONSE_BYTES,
+                    platform=self.display_name,
+                )
+                if response.status_code in {401, 403, 429}:
+                    raise self._verification_error()
+                if response.status_code == 200:
+                    content_type = response.headers.get("Content-Type", "").lower()
+                    if "text/html" in content_type or content.lstrip().startswith(b"<"):
+                        if self._looks_like_verification_page(content):
+                            raise self._verification_error()
+                        raise PlatformLoginError("知乎登录初始化返回了无效响应。")
+                response.raise_for_status()
+        except PlatformLoginError:
+            raise
+        except httpx.HTTPError as exc:
+            raise PlatformLoginError("知乎登录初始化请求失败，请稍后重试。") from exc
+
+    def _request_headers(self, url: str) -> dict[str, str]:
+        headers = {
+            "x-xsrftoken": self._cookie_value(self.XSRF_COOKIE_NAME),
+            "x-requested-with": "fetch",
+        }
+        if self._browser_id:
+            headers[self.BROWSER_ID_NAME] = self._browser_id
+        d_c0 = self._cookie_value("d_c0")
+        if d_c0:
+            parts = urlsplit(url)
+            request_uri = (
+                f"{parts.path}?{parts.query}" if parts.query else parts.path
+            )
+            headers.update(build_zse_headers(request_uri, d_c0))
+        return {name: value for name, value in headers.items() if value}
 
     async def _request_payload(
         self,
@@ -228,12 +292,14 @@ class ZhihuLoginProvider(QRLoginProvider):
         url: str,
         *,
         headers: dict[str, str] | None = None,
+        json_body: dict | None = None,
     ) -> dict:
         try:
             async with self._client.stream(
                 method,
                 url,
                 headers=headers,
+                json=json_body,
                 follow_redirects=False,
             ) as response:
                 if response.is_redirect:
@@ -277,6 +343,16 @@ class ZhihuLoginProvider(QRLoginProvider):
         data = payload.get("data")
         return data if isinstance(data, dict) else payload
 
+    def _cookie_value(self, name: str) -> str:
+        for cookie in self._client.cookies.jar:
+            domain = str(cookie.domain or "").lstrip(".").lower()
+            if cookie.name == name and self._is_trusted_cookie_domain(domain):
+                is_expired = getattr(cookie, "is_expired", None)
+                if callable(is_expired) and is_expired():
+                    continue
+                return str(cookie.value or "")
+        return ""
+
     def _cookie_header(self) -> str:
         return cookie_header_from_jar(
             self._client.cookies.jar,
@@ -287,22 +363,6 @@ class ZhihuLoginProvider(QRLoginProvider):
     @classmethod
     def _is_trusted_cookie_domain(cls, domain: str) -> bool:
         return host_matches(domain, cls.LOGIN_HOST_SUFFIXES)
-
-    @classmethod
-    def _browser_id_from_response(cls, response: httpx.Response) -> str:
-        """Extract the platform-issued browser identifier."""
-        header_value = response.headers.get(cls.BROWSER_ID_NAME, "")
-        if cls._valid_browser_id(header_value):
-            return header_value
-        for cookie in response.cookies.jar:
-            domain = str(cookie.domain or "").lstrip(".").lower()
-            if (
-                cookie.name == cls.BROWSER_ID_NAME
-                and cls._is_trusted_cookie_domain(domain)
-                and cls._valid_browser_id(cookie.value)
-            ):
-                return str(cookie.value)
-        return ""
 
     @classmethod
     def _valid_browser_id(cls, value: object) -> bool:

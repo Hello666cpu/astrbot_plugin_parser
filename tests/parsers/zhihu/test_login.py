@@ -1,10 +1,13 @@
 """Exercise Zhihu QR login."""
 
+import json
+
 import httpx
 import pytest
 
 from data.plugins.astrbot_plugin_parser.core.login.base import (
     LoginPollState,
+    PlatformVerificationRequired,
 )
 from data.plugins.astrbot_plugin_parser.core.parsers.zhihu import ZhihuParser
 from data.plugins.astrbot_plugin_parser.core.parsers.zhihu.login import (
@@ -17,20 +20,42 @@ def test_parser_exposes_qr_login(make_parser):
     assert parser.login_flow is not None
 
 
-def bootstrap_response(
-    request: httpx.Request,
-    *,
-    browser_id: str = "official-browser-id",
-) -> httpx.Response | None:
-    """Imitate Zhihu issuing a browser identifier."""
-    if request.method != "GET" or request.url.path != "/signin":
-        return None
-    return httpx.Response(
-        200,
-        request=request,
-        headers={"x-du-bid": browser_id},
-        text="<html>signin</html>",
-    )
+def bootstrap_step(request: httpx.Request) -> httpx.Response | None:
+    """Provide the anonymous cookies Zhihu sets before QR generation."""
+    path = request.url.path
+    if request.method == "GET" and path == "/signin":
+        return httpx.Response(
+            200,
+            request=request,
+            headers=[
+                ("Set-Cookie", "_xsrf=xsrf-value; Domain=.zhihu.com; Path=/"),
+            ],
+            text="<html>signin</html>",
+        )
+    if request.method == "POST" and path == "/udid":
+        assert json.loads(request.content) == {}
+        return httpx.Response(
+            200,
+            request=request,
+            headers=[
+                ("Set-Cookie", "d_c0=dc0-value|123; Domain=.zhihu.com; Path=/"),
+            ],
+            text="device-id",
+        )
+    if request.method == "GET" and path == "/api/v3/oauth/captcha":
+        assert request.url.params.get("lang") == "cn"
+        return httpx.Response(
+            200,
+            request=request,
+            headers=[
+                (
+                    "Set-Cookie",
+                    "capsion_ticket=ticket-value; Domain=.zhihu.com; Path=/",
+                ),
+            ],
+            json={"show_captcha": False},
+        )
+    return None
 
 
 @pytest.mark.asyncio
@@ -39,12 +64,17 @@ async def test_zhihu_qr_login_creates_challenge_from_trusted_url(make_parser_con
 
     def handler(request: httpx.Request) -> httpx.Response:
         requested_paths.append(request.url.path)
-        bootstrap = bootstrap_response(request)
+        bootstrap = bootstrap_step(request)
         if bootstrap is not None:
             return bootstrap
         assert request.method == "POST"
         assert request.url.path == "/api/v3/account/api/login/qrcode"
-        assert request.headers["x-du-bid"] == "official-browser-id"
+        assert json.loads(request.content) == {}
+        assert request.headers["x-xsrftoken"] == "xsrf-value"
+        assert request.headers["x-requested-with"] == "fetch"
+        assert request.headers["x-zse-93"] == "101_3_3.0"
+        assert request.headers["x-zse-96"].startswith("2.0_")
+        assert "x-du-bid" not in request.headers
         return httpx.Response(
             200,
             request=request,
@@ -64,6 +94,8 @@ async def test_zhihu_qr_login_creates_challenge_from_trusted_url(make_parser_con
     assert challenge.expires_in_seconds == 180
     assert requested_paths == [
         "/signin",
+        "/udid",
+        "/api/v3/oauth/captcha",
         "/api/v3/account/api/login/qrcode",
     ]
 
@@ -71,14 +103,18 @@ async def test_zhihu_qr_login_creates_challenge_from_trusted_url(make_parser_con
 @pytest.mark.asyncio
 async def test_zhihu_qr_login_uses_configured_browser_identifier(make_parser_config):
     def handler(request: httpx.Request) -> httpx.Response:
+        bootstrap = bootstrap_step(request)
+        if bootstrap is not None:
+            return bootstrap
         assert request.headers["x-du-bid"] == "browser-id"
-        assert "Cookie" not in request.headers
         if request.method == "GET":
-            return httpx.Response(200, json={"status": 1})
+            assert request.url.path.endswith("/one-time-token/scan_info")
+            return httpx.Response(200, request=request, json={"status": 1})
         return httpx.Response(
             200,
+            request=request,
             json={
-                "token": "qr-token",
+                "token": "one-time-token",
                 "link": "https://www.zhihu.com/account/scan/login",
             },
         )
@@ -127,3 +163,21 @@ async def test_zhihu_qr_login_collects_only_expected_domain_cookies(make_parser_
     assert "_xsrf" not in result.cookie_header
     assert "foreign" not in result.cookie_header
     assert "must-not-save" not in result.cookie_header
+
+
+@pytest.mark.asyncio
+async def test_zhihu_qr_login_reports_verification_redirect(make_parser_config):
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/signin"
+        return httpx.Response(
+            302,
+            request=request,
+            headers={
+                "Location": "https://www.zhihu.com/account/unhuman?type=S6E3V1"
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = ZhihuLoginProvider(make_parser_config("zhihu"), client=client)
+        with pytest.raises(PlatformVerificationRequired):
+            await provider.create_qr_challenge()
