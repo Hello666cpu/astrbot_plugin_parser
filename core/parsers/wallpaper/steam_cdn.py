@@ -104,8 +104,32 @@ def decompress_vzip(data: bytes) -> bytes:
         raise SteamDownloadError("Invalid VZip footer")
     props = data[7:12]
     compressed = data[12:-10]
-    lzma_header = props + struct.pack("<Q", decompressed_size)
-    out = lzma.decompress(lzma_header + compressed, format=lzma.FORMAT_ALONE)
+    # VZip stores LZMA1 properties separately from the compressed stream.
+    # Raw decoding avoids format conflicts between known-size headers and EOS.
+    prop = props[0]
+    if prop > 224:
+        raise SteamDownloadError("Invalid VZip LZMA properties")
+    lc = prop % 9
+    remainder = prop // 9
+    lp = remainder % 5
+    pb = remainder // 5
+    dictionary_size = max(struct.unpack_from("<I", props, 1)[0], 4096)
+    filters = [
+        {
+            "id": lzma.FILTER_LZMA1,
+            "dict_size": dictionary_size,
+            "lc": lc,
+            "lp": lp,
+            "pb": pb,
+        }
+    ]
+    decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters)
+    try:
+        out = decompressor.decompress(
+            compressed, max_length=decompressed_size + 1
+        )
+    except (lzma.LZMAError, ValueError) as exc:
+        raise SteamDownloadError("Invalid VZip LZMA stream") from exc
     if len(out) != decompressed_size:
         raise SteamDownloadError("VZip decompressed length mismatch")
     return out
