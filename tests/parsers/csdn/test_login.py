@@ -2,9 +2,11 @@
 
 import base64
 import json
+from io import BytesIO
 
 import httpx
 import pytest
+from PIL import Image
 
 from data.plugins.astrbot_plugin_parser.core.login.base import (
     LoginPollState,
@@ -26,6 +28,117 @@ PNG_BYTES = base64.b64decode(
 )
 SCENE_ID = "plwxapplates0000000363555563"
 APP_TOKEN = "app-token_1"
+APP_QR_URL = f"https://passport.csdn.net/v1/api/app/scan/login/{APP_TOKEN}"
+
+
+def _decode_qr_png(image_bytes: bytes) -> str:
+    """Decode the clean version 4-M QR image rendered by the login helper."""
+
+    with Image.open(BytesIO(image_bytes), formats=("PNG",)) as image:
+        gray = image.convert("L")
+        dark = gray.point(lambda value: 255 if value < 128 else 0)
+        bounds = dark.getbbox()
+        assert bounds is not None
+        left, top, right, bottom = bounds
+        assert right - left == bottom - top
+        run = 0
+        x = left
+        while x < gray.width and gray.getpixel((x, top + 2)) < 128:
+            run += 1
+            x += 1
+        box_size = run // 7
+        assert box_size > 0
+        modules = round((right - left) / box_size)
+        assert modules == 33
+        matrix = [
+            [
+                1
+                if gray.getpixel(
+                    (
+                        left + col * box_size + box_size // 2,
+                        top + row * box_size + box_size // 2,
+                    )
+                )
+                < 128
+                else 0
+                for col in range(modules)
+            ]
+            for row in range(modules)
+        ]
+
+    def is_function(row: int, col: int) -> bool:
+        if row < 9 and col < 9:
+            return True
+        if row < 9 and col >= modules - 8:
+            return True
+        if row >= modules - 8 and col < 9:
+            return True
+        if row == 6 or col == 6:
+            return True
+        return 24 <= row <= 28 and 24 <= col <= 28
+
+    def masked(mask: int, row: int, col: int) -> bool:
+        return (
+            (row + col) % 2 == 0,
+            row % 2 == 0,
+            col % 3 == 0,
+            (row + col) % 3 == 0,
+            (row // 2 + col // 3) % 2 == 0,
+            (row * col) % 2 + (row * col) % 3 == 0,
+            ((row * col) % 2 + (row * col) % 3) % 2 == 0,
+            ((row + col) % 2 + (row * col) % 3) % 2 == 0,
+        )[mask]
+
+    for mask in range(8):
+        bits: list[int] = []
+        col = modules - 1
+        upward = True
+        while col > 0:
+            if col == 6:
+                col -= 1
+            rows = (
+                range(modules - 1, -1, -1)
+                if upward
+                else range(modules)
+            )
+            for row in rows:
+                for current_col in (col, col - 1):
+                    if not is_function(row, current_col):
+                        bit = matrix[row][current_col]
+                        if masked(mask, row, current_col):
+                            bit ^= 1
+                        bits.append(bit)
+            upward = not upward
+            col -= 2
+        codewords = [
+            int("".join(str(bit) for bit in bits[index:index + 8]), 2)
+            for index in range(0, len(bits) - 7, 8)
+        ]
+        data_codewords = codewords[:64]
+        stream = bytes(data_codewords[0::2] + data_codewords[1::2])
+        bitstream = "".join(f"{value:08b}" for value in stream)
+        if int(bitstream[:4], 2) != 4:
+            continue
+        length = int(bitstream[4:12], 2)
+        if not 0 < length <= len(stream) - 1:
+            continue
+        end = 12 + length * 8
+        if bitstream[end:end + 4] != "0000":
+            continue
+        padding = bytes(
+            int(bitstream[index:index + 8], 2)
+            for index in range(end + 4, len(bitstream), 8)
+        )
+        if any(
+            value != (0xEC if index % 2 == 0 else 0x11)
+            for index, value in enumerate(padding)
+        ):
+            continue
+        return bytes(
+            int(bitstream[index:index + 8], 2)
+            for index in range(12, end, 8)
+        ).decode("utf-8")
+    raise AssertionError("Could not decode QR payload")
 
 
 def _json_response(request: httpx.Request, payload: dict, **kwargs) -> httpx.Response:
@@ -168,9 +281,13 @@ async def test_csdn_wechat_login_polls_scan_confirm_and_saves_cookies(
     assert waiting.state == LoginPollState.WAITING
     assert scanned.state == LoginPollState.SCANNED
     assert success.state == LoginPollState.SUCCESS
-    assert success.cookie_header == (
-        "UserToken=token-secret; UserNick=Ada; UserInfo=profile-secret"
-    )
+    lines = success.cookie_header.splitlines()
+    assert lines[0] == "# Netscape HTTP Cookie File"
+    assert set(lines[1:]) == {
+        ".csdn.net\tTRUE\t/\tFALSE\t0\tUserToken\ttoken-secret",
+        ".csdn.net\tTRUE\t/\tFALSE\t0\tUserNick\tAda",
+        ".passport.csdn.net\tTRUE\t/\tFALSE\t0\tUserInfo\tprofile-secret",
+    }
     assert "foreign" not in success.cookie_header
 
 
@@ -247,6 +364,7 @@ async def test_csdn_app_login_selected_by_config(make_parser_config):
 
     assert challenge.session_key == f"app:{APP_TOKEN}"
     assert challenge.image_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    assert _decode_qr_png(challenge.image_bytes) == APP_QR_URL
     assert challenge.expires_in_seconds == 300
 
 
@@ -303,9 +421,12 @@ async def test_csdn_app_login_polls_scan_confirm_and_saves_cookies(
     assert waiting.state == LoginPollState.WAITING
     assert scanned.state == LoginPollState.SCANNED
     assert success.state == LoginPollState.SUCCESS
-    assert success.cookie_header == (
-        "UserToken=app-token-secret; UserNick=AppAda"
-    )
+    lines = success.cookie_header.splitlines()
+    assert lines[0] == "# Netscape HTTP Cookie File"
+    assert set(lines[1:]) == {
+        ".csdn.net\tTRUE\t/\tFALSE\t0\tUserToken\tapp-token-secret",
+        ".csdn.net\tTRUE\t/\tFALSE\t0\tUserNick\tAppAda",
+    }
 
 
 @pytest.mark.asyncio
@@ -417,6 +538,47 @@ async def test_csdn_login_check_accepts_netscape_cookies(
 
 
 @pytest.mark.asyncio
+async def test_csdn_login_check_only_sends_matching_scoped_cookies(
+    make_parser, monkeypatch
+):
+    seen = []
+
+    async def fake_get_current_user(self, cookie_header):
+        seen.append(cookie_header)
+        return PlatformUser(user_id="ada", display_name="Ada")
+
+    monkeypatch.setattr(
+        CSDNLoginProvider, "get_current_user", fake_get_current_user
+    )
+    parser = make_parser(CSDNParser)
+    raw = "\n".join(
+        (
+            "# Netscape HTTP Cookie File",
+            ".csdn.net\tTRUE\t/\tFALSE\t0\tUserToken\tvalid-token",
+            ".csdn.net\tTRUE\t/\tFALSE\t0\tUserNick\tAda",
+            (
+                "passport.csdn.net\tFALSE\t/\tFALSE\t0\t"
+                "PassportOnly\tpassport-secret"
+            ),
+            (
+                "passport.csdn.net\tFALSE\t/other\tFALSE\t0\t"
+                "WrongPath\twrong-path-secret"
+            ),
+            "blog.csdn.net\tFALSE\t/\tFALSE\t0\tBlogOnly\tblog-secret",
+            "example.com\tTRUE\t/\tFALSE\t0\tForeign\tforeign-secret",
+        )
+    )
+
+    assert await parser.check_login(raw) is True
+    assert len(seen) == 1
+    assert set(seen[0].split("; ")) == {
+        "UserToken=valid-token",
+        "UserNick=Ada",
+        "PassportOnly=passport-secret",
+    }
+
+
+@pytest.mark.asyncio
 async def test_csdn_login_check_returns_none_when_inconclusive(
     make_parser, monkeypatch
 ):
@@ -509,4 +671,67 @@ async def test_csdn_requests_include_configured_cookies(
     assert comment_call.kwargs["headers"] == {
         "Referer": url,
         "Cookie": "UserToken=abc; UserNick=Ada",
+    }
+
+
+@pytest.mark.asyncio
+async def test_csdn_requests_only_send_matching_scoped_cookies(
+    make_parser, http, body_response
+):
+    raw = "\n".join(
+        (
+            "# Netscape HTTP Cookie File",
+            ".csdn.net\tTRUE\t/\tFALSE\t0\tUserToken\tvalid-token",
+            ".csdn.net\tTRUE\t/\tFALSE\t0\tUserNick\tAda",
+            (
+                "passport.csdn.net\tFALSE\t/\tFALSE\t0\t"
+                "PassportOnly\tpassport-secret"
+            ),
+            "so.csdn.net\tFALSE\t/\tFALSE\t0\tSearchOnly\tsearch-secret",
+            (
+                "so.csdn.net\tFALSE\t/other\tFALSE\t0\t"
+                "WrongPath\twrong-path-secret"
+            ),
+            "blog.csdn.net\tFALSE\t/\tFALSE\t0\tBlogOnly\tblog-secret",
+            (
+                "blog.csdn.net\tFALSE\t/phoenix\tFALSE\t0\t"
+                "CommentOnly\tcomment-secret"
+            ),
+            "example.com\tTRUE\t/\tFALSE\t0\tForeign\tforeign-secret",
+        )
+    )
+    parser = make_parser(CSDNParser, cookies=raw)
+    parser.cfg.collection.max_comments = 1
+
+    http.get.side_effect = [body_response('{"result_vos": []}')]
+    assert await parser.search("python") == []
+    assert set(http.get.call_args.kwargs["headers"]["Cookie"].split("; ")) == {
+        "UserToken=valid-token",
+        "UserNick=Ada",
+        "SearchOnly=search-secret",
+    }
+
+    http.get.side_effect = [
+        body_response(
+            '<h1 id="articleContentId">Title</h1>'
+            '<div id="content_views"><p>Body</p></div>'
+        )
+    ]
+    http.request.side_effect = [
+        body_response('{"code": 200, "data": {"count": 0, "list": []}}')
+    ]
+    url = "https://blog.csdn.net/ada/article/details/12345"
+    await parser.parse(*parser.search_url(url))
+    assert set(http.get.call_args.kwargs["headers"]["Cookie"].split("; ")) == {
+        "UserToken=valid-token",
+        "UserNick=Ada",
+        "BlogOnly=blog-secret",
+    }
+    assert set(
+        http.request.call_args.kwargs["headers"]["Cookie"].split("; ")
+    ) == {
+        "UserToken=valid-token",
+        "UserNick=Ada",
+        "BlogOnly=blog-secret",
+        "CommentOnly=comment-secret",
     }

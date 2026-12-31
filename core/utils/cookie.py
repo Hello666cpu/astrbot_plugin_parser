@@ -639,3 +639,44 @@ def parse_cookie_config(raw: str) -> list[tuple[str, str]]:
     if is_netscape:
         return netscape_pairs
     return parse_cookie_header(raw)
+
+
+def parse_cookie_text(raw: str, *, default_domain: str) -> list[Cookie]:
+    """Parse Cookie text while preserving Netscape scope metadata.
+
+    Args:
+        raw: Configured Cookie header or exported Netscape cookie text.
+        default_domain: Domain applied to unscoped Cookie header pairs.
+
+    Returns:
+        Parsed cookie records in source order.
+    """
+    raw = raw.strip()
+    if raw[:7].casefold() == "cookie:":
+        raw = raw[7:].strip()
+    if not raw:
+        return []
+    lines = raw.splitlines()
+    netscape_cookies = [
+        cookie
+        for line in lines
+        if (cookie := CookieJar._parse_netscape_cookie_line(line)) is not None
+    ]
+    if netscape_cookies or any(
+        line.strip().casefold() == "# netscape http cookie file" for line in lines
+    ):
+        return netscape_cookies
+    domain = default_domain.lower()
+    if not domain.startswith("."):
+        domain = f".{domain}"
+    return [
+        Cookie(
+            domain=domain,
+            path="/",
+            name=name,
+            value=value,
+            secure=True,
+            expires=0,
+        )
+        for name, value in parse_cookie_header(raw)
+    ]

@@ -27,8 +27,8 @@ from ...login.base import (
 from ...login.qr import QRLogin, render_login_qr_png
 from ...utils.cookie import (
     is_safe_cookie_value,
-    parse_cookie_config,
     parse_cookie_header,
+    parse_cookie_text,
 )
 
 
@@ -261,10 +261,10 @@ class CSDNLoginProvider(QRLoginProvider):
         raise PlatformLoginError(message or "CSDN 扫码登录失败，请重新获取二维码。")
 
     def _success_result(self) -> LoginPollResult:
-        cookie_header = self._cookie_header()
-        if not cookie_header:
+        credential = self._credential_text()
+        if not credential:
             raise PlatformLoginError("CSDN 登录态获取失败，请重新扫码。")
-        return LoginPollResult(LoginPollState.SUCCESS, cookie_header)
+        return LoginPollResult(LoginPollState.SUCCESS, credential)
 
     async def get_current_user(self, cookie_header: str) -> PlatformUser | None:
         """Look up the CSDN account for a cookie header.
@@ -364,22 +364,80 @@ class CSDNLoginProvider(QRLoginProvider):
             and parsed.path == f"/v1/api/app/scan/login/{token}"
         )
 
-    def _cookie_header(self) -> str:
-        values: dict[str, str] = {}
+    def _credential_text(self) -> str:
+        lines: list[str] = []
+        names: set[str] = set()
         for cookie in self._client.cookies.jar:
-            if cookie.is_expired() or not self._is_trusted_cookie_domain(cookie.domain):
-                continue
+            domain = cookie.domain.lower()
+            path = cookie.path or "/"
+            name = cookie.name
             value = cookie.value
-            if isinstance(value, str) and is_safe_cookie_value(value):
-                values[cookie.name] = value
-        if any(name not in values for name in self.required_cookies):
+            if (
+                cookie.is_expired()
+                or not self._is_trusted_cookie_domain(domain)
+                or not isinstance(name, str)
+                or not isinstance(value, str)
+                or not path.startswith("/")
+                or any(
+                    sep in name for sep in ("=", ";")
+                )
+                or any(char.isspace() for char in domain)
+                or any(char.isspace() for char in path)
+                or not is_safe_cookie_value(name)
+                or not is_safe_cookie_value(value)
+            ):
+                continue
+            include_subdomains = "TRUE" if domain.startswith(".") else "FALSE"
+            secure = "TRUE" if cookie.secure else "FALSE"
+            expires = int(cookie.expires) if cookie.expires else 0
+            lines.append(
+                "\t".join(
+                    (
+                        domain,
+                        include_subdomains,
+                        path,
+                        secure,
+                        str(expires),
+                        name,
+                        value,
+                    )
+                )
+            )
+            names.add(name)
+        if any(name not in names for name in self.required_cookies):
             return ""
-        return "; ".join(f"{name}={value}" for name, value in values.items())
+        return "\n".join(("# Netscape HTTP Cookie File", *lines))
 
     @staticmethod
     def _is_trusted_cookie_domain(domain: str) -> bool:
         host = domain.lower().lstrip(".")
         return host == "csdn.net" or host.endswith(".csdn.net")
+
+    @classmethod
+    def _validation_cookie_header(cls, raw: str) -> str:
+        parsed = urlsplit(cls.USER_STATUS_URL)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path or "/"
+        secure = parsed.scheme == "https"
+        values: dict[str, tuple[int, str]] = {}
+        for cookie in parse_cookie_text(raw, default_domain="csdn.net"):
+            if not cookie.match(host, path, secure):
+                continue
+            if not (
+                is_safe_cookie_value(cookie.name)
+                and is_safe_cookie_value(cookie.value)
+            ):
+                return ""
+            current = values.get(cookie.name)
+            if current is None or len(cookie.path) > current[0]:
+                values[cookie.name] = (len(cookie.path), cookie.value)
+        if not values or any(
+            name not in values for name in cls.required_cookies
+        ):
+            return ""
+        return "; ".join(
+            f"{name}={value}" for name, (_, value) in values.items()
+        )
 
     @classmethod
     def _parse_user(cls, data: object) -> PlatformUser:
@@ -451,14 +509,9 @@ class CSDNLogin(QRLogin):
             True for a verified account, False for missing or explicitly
             rejected credentials, or None when the result is inconclusive.
         """
-        cookies = dict(parse_cookie_config(raw))
-        if (
-            not cookies
-            or any(name not in cookies for name in self._provider_type.required_cookies)
-            or not all(is_safe_cookie_value(value) for value in cookies.values())
-        ):
+        header = self._provider_type._validation_cookie_header(raw)
+        if not header:
             return False
-        header = "; ".join(f"{name}={value}" for name, value in cookies.items())
         try:
             async with aclosing(self._provider_type(self._config)) as provider:
                 user = await provider.get_current_user(header)

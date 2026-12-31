@@ -70,12 +70,13 @@ class CSDNParser(BaseParser):
             return []
 
         query = urlencode({"q": keyword, "t": "blog", "p": max(1, page), "ps": count})
+        url = f"https://so.csdn.net/api/v3/search?{query}"
         headers = {"Accept": "application/json"}
-        if cookies := self.cookiejar.cookies_str:
+        if cookies := self.cookiejar.get_cookie_header_for_url(url):
             headers["Cookie"] = cookies
         raw, _ = await fetch_public_page(
             self.session,
-            f"https://so.csdn.net/api/v3/search?{query}",
+            url,
             ("so.csdn.net",),
             headers=headers,
         )
@@ -146,7 +147,9 @@ class CSDNParser(BaseParser):
         account, article_id = searched.group("account", "id")
         url = f"https://blog.csdn.net/{account}/article/details/{article_id}"
         headers = (
-            {"Cookie": cookies} if (cookies := self.cookiejar.cookies_str) else None
+            {"Cookie": cookies}
+            if (cookies := self.cookiejar.get_cookie_header_for_url(url))
+            else None
         )
         html, final_url = await fetch_public_page(
             self.session, url, ("blog.csdn.net",), headers=headers
@@ -215,13 +218,15 @@ class CSDNParser(BaseParser):
             raise ParseException("Invalid CSDN comment resource")
         article_id = route["id"]
         limit = self.cfg.collection.max_comments
-
+        comments_url = (
+            f"https://blog.csdn.net/phoenix/web/v1/comment/list/{article_id}"
+        )
         payload = await fetch_comment_json(
             self.session,
-            f"https://blog.csdn.net/phoenix/web/v1/comment/list/{article_id}",
+            comments_url,
             "POST",
             params={"page": page, "size": limit, "fold": "unfold", "commentId": ""},
-            headers=self._comment_headers(url),
+            headers=self._comment_headers(url, comments_url),
         )
         data = payload.get("data")
         if (
@@ -263,8 +268,8 @@ class CSDNParser(BaseParser):
             total=parse_comment_count(data.get("count")),
         )
 
-    def _comment_headers(self, url: str) -> dict[str, str]:
+    def _comment_headers(self, url: str, comments_url: str) -> dict[str, str]:
         headers = {"Referer": url}
-        if cookies := self.cookiejar.cookies_str:
+        if cookies := self.cookiejar.get_cookie_header_for_url(comments_url):
             headers["Cookie"] = cookies
         return headers
