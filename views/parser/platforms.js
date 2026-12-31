@@ -39,6 +39,7 @@ export function setupPlatformManagement(onPlatformsChanged) {
   let activeVerification;
   let verificationHandle;
   let verificationToken = 0;
+  let verificationSubmitted = false;
   let verificationObserver;
   let subscription;
   let loginAttempt = 0;
@@ -58,6 +59,7 @@ export function setupPlatformManagement(onPlatformsChanged) {
 
   function cleanupVerification() {
     verificationToken++;
+    verificationSubmitted = false;
     verificationObserver?.disconnect();
     verificationObserver = undefined;
     if (verificationHandle) {
@@ -169,6 +171,23 @@ export function setupPlatformManagement(onPlatformsChanged) {
     verificationError.hidden = false;
   }
 
+  function extractVerificationTicket(result) {
+    // NECaptcha onVerify passes (null, { validate }); Zhihu's ZS_CAP wrapper
+    // returns { type: "ne", result: { validate } }, while other providers may
+    // return the ticket string directly.
+    const value = result && typeof result === "object" && "result" in result
+      ? result.result : result;
+    if (typeof value === "string") return value.trim();
+    for (const candidate of [value, result]) {
+      if (!candidate || typeof candidate !== "object") continue;
+      for (const key of ["validate", "token", "ticket"]) {
+        const ticket = candidate[key];
+        if (typeof ticket === "string" && ticket.trim()) return ticket.trim();
+      }
+    }
+    return "";
+  }
+
   function setupVerification(payload) {
     cleanupVerification();
     installSandboxCompatibility();
@@ -197,20 +216,26 @@ export function setupPlatformManagement(onPlatformsChanged) {
           element: verificationWidget,
           enableClose: true,
           callback: (result) => {
-            if (token !== verificationToken) return;
-            const ticket = result && typeof result.result === "string"
-              ? result.result : "";
-            if (!ticket) return;
+            if (token !== verificationToken || verificationSubmitted) return;
+            const ticket = extractVerificationTicket(result);
+            if (!ticket) {
+              showVerificationError();
+              return;
+            }
+            verificationSubmitted = true;
             verificationError.hidden = true;
             submitLoginVerification(payload.id, ticket).then((outcome) => {
               if (token !== verificationToken) return;
               if (outcome?.success) {
                 verificationStart.hidden = true;
               } else {
+                verificationSubmitted = false;
                 showVerificationError(outcome?.message);
               }
             }).catch(() => {
-              if (token === verificationToken) showVerificationError();
+              if (token !== verificationToken) return;
+              verificationSubmitted = false;
+              showVerificationError();
             });
           },
         });
