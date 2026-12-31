@@ -11,6 +11,8 @@ from data.plugins.astrbot_plugin_parser.core.login.base import (
     PlatformLoginError,
     PlatformVerificationRequired,
 )
+from data.plugins.astrbot_plugin_parser.core.login.qr import QRLogin
+from data.plugins.astrbot_plugin_parser.core.models import LoginStatus
 from data.plugins.astrbot_plugin_parser.core.parsers.zhihu import ZhihuParser
 from data.plugins.astrbot_plugin_parser.core.parsers.zhihu.login import (
     ZhihuLoginProvider,
@@ -355,7 +357,121 @@ async def test_zhihu_verification_completes_inside_plugin_page(make_parser_confi
         assert payload["kind"] == "zhihu_captcha"
         assert len(payload["scripts"]) == 2
         assert await verification.submit("ne-ticket") == {"success": True}
+        assert len(client.cookies) == 0
         await asyncio.wait_for(verification.wait(), 1)
+
+
+@pytest.mark.asyncio
+async def test_zhihu_qr_login_restarts_session_after_verification(make_parser_config):
+    state = {"verified": False}
+    seen_cookie_headers: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        cookie_header = request.headers.get("cookie", "")
+        if path == "/signin":
+            stale = "d_c0=" in cookie_header or "_xsrf=" in cookie_header
+            if not state["verified"] or stale:
+                return httpx.Response(
+                    302,
+                    request=request,
+                    headers={
+                        "Location": "https://www.zhihu.com/account/unhuman"
+                        "?type=S6E3V1&session=abc12345"
+                    },
+                )
+            return httpx.Response(200, request=request, text="<html>signin</html>")
+        if path == "/udid":
+            if state["verified"]:
+                assert "dc0-old" not in cookie_header
+            return httpx.Response(
+                200,
+                request=request,
+                headers=[
+                    ("Set-Cookie", "d_c0=dc0-new|123; Domain=.zhihu.com; Path=/")
+                    if state["verified"]
+                    else ("Set-Cookie", "d_c0=dc0-old|123; Domain=.zhihu.com; Path=/")
+                ],
+                text="device-id",
+            )
+        if path == "/api/v3/oauth/captcha":
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    request=request,
+                    headers=[
+                        (
+                            "Set-Cookie",
+                            "_xsrf=xsrf-new; Domain=.zhihu.com; Path=/"
+                            if state["verified"]
+                            else "_xsrf=xsrf-old; Domain=.zhihu.com; Path=/",
+                        )
+                    ],
+                    json={"show_captcha": False},
+                )
+            raise AssertionError("Unexpected captcha method")
+        if path == "/api/v4/anticrawl/new_captcha_appeal":
+            if request.method == "POST":
+                state["verified"] = True
+                return httpx.Response(200, request=request, json={"code": 0})
+            return httpx.Response(
+                200,
+                request=request,
+                json={
+                    "block_level": 0 if state["verified"] else 1,
+                    "redirect_url": "/account/unhuman?type=S6E3V1&session=abc12345",
+                },
+            )
+        if request.url.host == "captcha.zhihu.com" and path == "/api/v1/captcha":
+            if request.method == "POST":
+                return httpx.Response(
+                    200,
+                    request=request,
+                    json={
+                        "script": [
+                            "https://cstaticdun.126.net/load.min.js",
+                            "https://captcha.zhihu.com/api/v1/captcha/js"
+                            "?appId=lsxNQs26Wva2&captchaId=test-id"
+                            "&sessionId=captcha-session",
+                        ]
+                    },
+                )
+            return httpx.Response(200, request=request, json={"success": True})
+        if path == "/api/v3/account/api/login/qrcode":
+            assert request.method == "POST"
+            seen_cookie_headers.append(cookie_header)
+            assert "dc0-old" not in cookie_header
+            assert "xsrf-old" not in cookie_header
+            assert "d_c0=dc0-new" in cookie_header
+            return httpx.Response(
+                200,
+                request=request,
+                json={
+                    "token": "fresh-token",
+                    "link": "https://www.zhihu.com/account/scan/login",
+                    "expiresAt": 180,
+                },
+            )
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        class TestProvider(ZhihuLoginProvider):
+            def __init__(self, config):
+                super().__init__(config, client=client)
+
+        flow = QRLogin(make_parser_config("zhihu"), TestProvider)
+        events = flow.run()
+        first = await asyncio.wait_for(anext(events), 2)
+        assert first.status is LoginStatus.VERIFICATION_REQUIRED
+        assert first.verification is not None
+        pending = asyncio.create_task(anext(events))
+        await asyncio.sleep(0.05)
+        assert await first.verification.submit("ne-ticket") == {"success": True}
+        second = await asyncio.wait_for(pending, 2)
+        assert second.status is LoginStatus.QR_READY
+        assert second.qr_code
+        await events.aclose()
+    assert len(seen_cookie_headers) == 1
 
 
 @pytest.mark.asyncio

@@ -105,13 +105,29 @@ class ZhihuLoginProvider(QRLoginProvider):
         Returns:
             The challenge, QR image, and lifetime.
         """
-        await self._bootstrap_login_session()
-        payload = await self._request_payload(
-            "POST",
-            self.QR_GENERATE_URL,
-            headers=self._request_headers(self.QR_GENERATE_URL),
-            json_body={},
-        )
+        for attempt in range(2):
+            try:
+                await self._bootstrap_login_session()
+                payload = await self._request_payload(
+                    "POST",
+                    self.QR_GENERATE_URL,
+                    headers=self._request_headers(self.QR_GENERATE_URL),
+                    json_body={},
+                )
+                break
+            except PlatformVerificationRequired as exc:
+                verification = getattr(exc, "verification", None)
+                # A previous in-plugin captcha can leave Zhihu's anonymous
+                # bootstrap cookies in the client. Reusing them makes the next
+                # challenge bounce back to /account/unhuman even though the
+                # status API already reports that the block was cleared.
+                if (
+                    attempt == 0
+                    and getattr(verification, "_already_verified", False)
+                ):
+                    self.reset_anonymous_session()
+                    continue
+                raise
         data = self._payload_data(payload)
         login_url = str(data.get("link") or "")
         session_key = str(data.get("token") or "")
@@ -127,6 +143,10 @@ class ZhihuLoginProvider(QRLoginProvider):
             image_bytes=render_login_qr_png(login_url),
             expires_in_seconds=self.QR_EXPIRES_IN_SECONDS,
         )
+
+    def reset_anonymous_session(self) -> None:
+        """Drop bootstrap cookies tied to a verified anti-crawl session."""
+        self._client.cookies.clear()
 
     async def poll_qr_status(self, session_key: str) -> LoginPollResult:
         """Poll the current QR challenge.

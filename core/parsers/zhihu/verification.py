@@ -106,6 +106,11 @@ class ZhihuVerification:
         self.error = message
         self.available = False
 
+    def _reset_provider_session(self) -> None:
+        reset = getattr(self._provider, "reset_anonymous_session", None)
+        if callable(reset):
+            reset()
+
     async def prepare(self) -> None:
         """Check the block reason and fetch Zhihu's captcha widget scripts."""
         try:
@@ -113,6 +118,7 @@ class ZhihuVerification:
             if self._is_unblocked(status):
                 self._already_verified = True
                 self.available = True
+                self._reset_provider_session()
                 return
             if self._is_hard_block(status):
                 self._fail(self._hard_block_message(status))
@@ -203,6 +209,10 @@ class ZhihuVerification:
                     "captcha_accepted": True,
                 }
             self.available = False
+            # A fresh anonymous session is required for the QR challenge
+            # retried by QRLogin; cookies left from the captcha session cause
+            # Zhihu to challenge the request again or reject the bootstrap.
+            self._reset_provider_session()
             if not self._future.done():
                 self._future.set_result(None)
             return {"success": True}
