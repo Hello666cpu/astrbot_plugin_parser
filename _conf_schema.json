@@ -1207,7 +1207,13 @@
                     },
                     "cookies": {
                         "description": "Cookies",
-                        "hint": "仅关键词搜索需要时填写：博客园搜索页可能要求人机验证。请在浏览器打开 https://zzkx.cnblogs.com/s/blogpost 完成验证后，把 Cookie 中的 zzk-captcha 复制到这里（也可粘贴完整 Cookie，搜索仅使用 zzk-captcha）。",
+                        "hint": "通常无需填写：博客园搜索会按当前 curl_cffi 支持的浏览器 TLS 指纹动态轮换重试；若官方搜索页仍要求人机验证，会自动回退到 360 搜索的 cnblogs 站点索引读取公开文章。若仍触发验证，可填写在浏览器打开 https://zzkx.cnblogs.com/s/blogpost 完成验证后的 zzk-captcha（也可粘贴完整 Cookie，官方搜索仅使用 zzk-captcha）。",
+                        "type": "text",
+                        "default": ""
+                    },
+                    "user_agent": {
+                        "description": "User-Agent",
+                        "hint": "可选。填写 Cookie 时建议与获取 Cookie 的浏览器 User-Agent 一致；留空则使用 curl_cffi 指纹对应的默认值。",
                         "type": "text",
                         "default": ""
                     }
@@ -1671,7 +1677,8 @@
                 "__template_key": "cnblogs",
                 "enable": false,
                 "use_proxy": false,
-                "cookies": ""
+                "cookies": "",
+                "user_agent": ""
             },
             {
                 "__template_key": "lofter",

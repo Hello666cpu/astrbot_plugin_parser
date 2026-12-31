@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from bs4 import BeautifulSoup
+from curl_cffi.requests import RequestsError
 
 from data.plugins.astrbot_plugin_parser.core.exception import (
     ContentUnavailableError,
@@ -21,6 +22,8 @@ from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
     CASES,
     body_text,
 )
+
+pytestmark = pytest.mark.usefixtures("curl_http_bridge")
 
 
 @pytest.mark.asyncio
@@ -347,16 +350,93 @@ async def test_cnblogs_search_allows_empty_result_and_skips_disabled_count(
 
 
 @pytest.mark.asyncio
-async def test_cnblogs_search_requires_verification_cookie_when_challenged(
+async def test_cnblogs_search_falls_back_to_site_index_when_challenged(
     make_parser, http, body_response
 ):
     parser = make_parser(CNBlogsParser)
-    http.get.side_effect = [
-        body_response(
-            '<div id="searchResult"><p>请完成人机验证</p>'
-            '<button id="captcha-button">验证</button></div>'
-        )
-    ]
+    challenge = body_response(
+        '<div id="searchResult"><p>请完成人机验证</p>'
+        '<button id="captcha-button">验证</button></div>'
+    )
+    fallback_html = """
+    <html><head><title>site:cnblogs.com python_360搜索</title></head>
+    <body><ul>
+      <li class="res-list">
+        <h3 class="res-title"><a data-mdurl="https://www.cnblogs.com/vamei/archive/2013/02/06/2892628.html">Python 简史 - Vamei - 博客园</a></h3>
+        <span class="res-list-summary">Python 是一门解释型语言。</span>
+        <p>发贴时间：2013年2月6日</p>
+      </li>
+      <li class="res-list">
+        <h3 class="res-title"><a data-mdurl="https://www.cnblogs.com/linhaifeng/articles/7133167">Python 入门 - linhaifeng - 博客园</a></h3>
+        <span class="res-desc">Python 入门摘要。</span>
+      </li>
+      <li class="res-list">
+        <h3 class="res-title"><a data-mdurl="https://www.cnblogs.com/zknublx/category/878729.html">分类页</a></h3>
+      </li>
+      <li class="res-list">
+        <h3 class="res-title"><a href="https://www.so.com/link?m=redirect">跳转地址</a></h3>
+      </li>
+      <li class="res-list">
+        <h3 class="res-title"><a data-mdurl="https://www.cnblogs.com/vamei/archive/2013/02/06/2892628.html">重复结果</a></h3>
+      </li>
+    </ul></body></html>
+    """
+    http.get.side_effect = (
+        [challenge] * parser.NO_COOKIE_FETCH_ATTEMPTS
+        + [body_response(fallback_html)]
+    )
+
+    results = await parser.search("python", page=2, count=3)
+
+    assert len(results) == 2
+    first, second = results
+    assert first.url == (
+        "https://www.cnblogs.com/vamei/archive/2013/02/06/2892628.html"
+    )
+    assert first.source_id == "2892628"
+    assert first.title == "Python 简史 - Vamei - 博客园"
+    assert first.summary == "Python 是一门解释型语言。"
+    assert first.author and first.author.name == "Vamei"
+    assert first.author.profile_url == "https://www.cnblogs.com/vamei/"
+    assert first.timestamp == int(
+        datetime(2013, 2, 6, tzinfo=timezone(timedelta(hours=8))).timestamp()
+    )
+    assert second.url == "https://www.cnblogs.com/linhaifeng/articles/7133167.html"
+    assert second.author and second.author.name == "linhaifeng"
+
+    assert http.get.call_count == parser.NO_COOKIE_FETCH_ATTEMPTS + 1
+    official_request = http.get.call_args_list[0]
+    assert official_request.args[0].startswith(
+        "https://zzkx.cnblogs.com/s/blogpost?"
+    )
+    assert "impersonate" in official_request.kwargs
+    assert "allow_redirects" in official_request.kwargs
+    fallback_request = http.get.call_args_list[-1]
+    fallback_url = urlsplit(fallback_request.args[0])
+    assert fallback_url.netloc == "www.so.com"
+    assert parse_qs(fallback_url.query) == {
+        "q": ["site:cnblogs.com python"],
+        "pn": ["2"],
+    }
+    assert "Cookie" not in fallback_request.kwargs["headers"]
+
+
+@pytest.mark.asyncio
+async def test_cnblogs_search_requires_verification_cookie_when_both_challenged(
+    make_parser, http, body_response
+):
+    parser = make_parser(CNBlogsParser)
+    challenge = body_response(
+        '<div id="searchResult"><p>请完成人机验证</p>'
+        '<button id="captcha-button">验证</button></div>'
+    )
+    fallback_challenge = body_response(
+        "<html><title>安全验证</title>请输入验证码</html>"
+    )
+    http.get.side_effect = (
+        [challenge] * parser.NO_COOKIE_FETCH_ATTEMPTS
+        + [fallback_challenge] * parser.MAX_FETCH_ATTEMPTS
+    )
 
     with pytest.raises(VerificationRequiredError, match="zzk-captcha"):
         await parser.search("python")
@@ -367,7 +447,9 @@ async def test_cnblogs_search_reports_unavailable_and_invalid_pages(
     make_parser, http, body_response
 ):
     parser = make_parser(CNBlogsParser)
-    http.get.side_effect = [TimeoutError()]
+    http.get.side_effect = [
+        RequestsError("timeout")
+    ] * parser.NO_COOKIE_FETCH_ATTEMPTS
     with pytest.raises(ContentUnavailableError, match="搜索暂不可用"):
         await parser.search("python")
 

@@ -1,5 +1,6 @@
 """Parse public CNBlogs articles."""
 
+import asyncio
 import re
 from asyncio import timeout
 from datetime import datetime, timedelta, timezone
@@ -12,6 +13,9 @@ from urllib.parse import urlencode, urljoin, urlsplit
 from aiohttp import ClientError
 from bs4 import BeautifulSoup
 from bs4.element import Tag
+from curl_cffi.requests import AsyncSession, BrowserType, RequestsError
+from curl_cffi.requests import impersonate as cffi_impersonate
+from curl_cffi.requests.exceptions import ImpersonateError
 
 from ..config import PluginConfig
 from ..downloaders import AiohttpDownloader
@@ -57,6 +61,27 @@ def _parse_publish_date(value: object) -> int | None:
         return None
 
 
+def _parse_fallback_date(value: object) -> int | None:
+    """把回退搜索结果中的「发贴时间：YYYY年M月D日」转为北京时间时间戳。"""
+    if not isinstance(value, str) or not value:
+        return None
+    matched = re.search(r"(\d{4})年(\d{1,2})月(\d{1,2})日", value)
+    if matched is None:
+        matched = re.search(r"(\d{4})-(\d{2})-(\d{2})", value)
+    if matched is None:
+        return None
+    try:
+        published = datetime(
+            int(matched.group(1)),
+            int(matched.group(2)),
+            int(matched.group(3)),
+            tzinfo=_CNBLOGS_TIMEZONE,
+        )
+        return int(published.timestamp())
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def _parse_labeled_count(node: Tag | None) -> int | None:
     """读取「推荐(96)」「评论(59)」等标签内的计数。"""
     if node is None:
@@ -81,17 +106,32 @@ class CNBlogsParser(BaseParser):
         rf"/(?P<blog>[\w-]+)/(?P<route>{ARTICLE_ROUTE})(?:\.html)?/?"
     )
     SEARCH_URL = "https://zzkx.cnblogs.com/s/blogpost"
+    SEARCH_FALLBACK_URL = "https://www.so.com/s"
     SEARCH_COOKIE_NAMES = frozenset({"zzk-captcha"})
     SEARCH_HEADERS = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9",
-        "Referer": "https://www.cnblogs.com/",
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/131.0.0.0 Safari/537.36"
-        ),
+        "Referer": "https://zzkx.cnblogs.com/",
     }
+    SEARCH_FALLBACK_HEADERS = {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "Referer": "https://www.so.com/",
+    }
+    # 优先尝试较新的浏览器指纹；实际使用前按当前 curl_cffi 的 BrowserType
+    # 支持列表过滤，兼容不同 curl_cffi 版本，避免出现 ImpersonateError。
+    FINGERPRINTS: ClassVar[tuple[str, ...]] = (
+        "chrome152",
+        "chrome150",
+        "chrome151",
+        "firefox160",
+        "safari2601",
+        "safari270",
+        "chrome146",
+    )
+    MAX_FETCH_ATTEMPTS: ClassVar[int] = 6
+    NO_COOKIE_FETCH_ATTEMPTS: ClassVar[int] = 2
+    FINGERPRINT_RETRY_DELAY: ClassVar[float] = 0.2
     MAX_SUMMARY_LENGTH = 200
     VIDEO_HOSTS = (
         "cnblogs.com",
@@ -129,6 +169,103 @@ class CNBlogsParser(BaseParser):
             if name in self.SEARCH_COOKIE_NAMES
         )
 
+    def _search_headers(self) -> dict[str, str]:
+        """Build headers for the official CNBlogs search endpoint."""
+        headers = dict(self.SEARCH_HEADERS)
+        user_agent = getattr(self.cfg.parser.cnblogs, "user_agent", "") or ""
+        if user_agent := user_agent.strip():
+            headers["User-Agent"] = user_agent
+        if cookie := self._search_cookie_header():
+            headers["Cookie"] = cookie
+        return headers
+
+    @staticmethod
+    def _is_official_verification(response) -> bool:
+        """Whether the official search response is the human verification page."""
+        html = getattr(response, "text", "") or ""
+        soup = BeautifulSoup(html, "html.parser")
+        if soup.select_one("#captcha-button") is not None:
+            return True
+        return (
+            "请完成人机验证" in soup.get_text()
+            and soup.select_one("#searchResult .searchItem") is None
+        )
+
+    @staticmethod
+    def _is_fallback_verification(response) -> bool:
+        """Whether the fallback search engine response is a verification page."""
+        html = getattr(response, "text", "") or ""
+        soup = BeautifulSoup(html, "html.parser")
+        title = soup.title.get_text(" ", strip=True) if soup.title else ""
+        if "安全验证" in title or "访问过于频繁" in title:
+            return True
+        return not soup.select("li.res-list") and "请输入验证码" in soup.get_text()
+
+    def _impersonations(self) -> tuple[str, ...]:
+        """Return browser fingerprints supported by the installed curl_cffi."""
+        supported = {item.value for item in BrowserType if isinstance(item.value, str)}
+        candidates: list[str] = []
+        for name in self.FINGERPRINTS:
+            if name in supported and name not in candidates:
+                candidates.append(name)
+        for attr in (
+            "DEFAULT_CHROME",
+            "DEFAULT_SAFARI",
+            "DEFAULT_FIREFOX",
+            "DEFAULT_EDGE",
+        ):
+            value = getattr(cffi_impersonate, attr, None)
+            value = getattr(value, "value", value)
+            if (
+                isinstance(value, str)
+                and value in supported
+                and value not in candidates
+            ):
+                candidates.append(value)
+        if not candidates:
+            candidates.extend(sorted(supported))
+        return tuple(candidates)
+
+    async def _get(
+        self,
+        endpoint: str,
+        headers: dict[str, str],
+        is_blocked,
+        *,
+        attempts: int | None = None,
+    ):
+        """Fetch a search page with rotating browser TLS fingerprints."""
+        fingerprints = self._impersonations()
+        max_attempts = attempts or self.MAX_FETCH_ATTEMPTS
+        last_error: RequestsError | ImpersonateError | TimeoutError | None = None
+        last_response = None
+        for attempt in range(max_attempts):
+            fingerprint = fingerprints[attempt % len(fingerprints)]
+            try:
+                async with AsyncSession() as session:
+                    response = await session.get(
+                        endpoint,
+                        headers=headers,
+                        impersonate=fingerprint,
+                        proxy=self.proxy or None,
+                        timeout=self.cfg.network.common_timeout,
+                        allow_redirects=True,
+                    )
+            except (RequestsError, ImpersonateError, TimeoutError) as exc:
+                last_error = exc
+            else:
+                last_response = response
+                if not is_blocked(response):
+                    return response
+            if attempt + 1 < max_attempts:
+                delay = min(
+                    self.FINGERPRINT_RETRY_DELAY * (attempt + 1), 0.6
+                )
+                await asyncio.sleep(delay)
+        if last_response is not None:
+            return last_response
+        raise ContentUnavailableError("博客园搜索暂不可用") from last_error
+
     def _canonical_article_url(
         self, value: object
     ) -> tuple[str, str, str] | None:
@@ -158,6 +295,9 @@ class CNBlogsParser(BaseParser):
     ) -> list[Post]:
         """搜索博客园公开文章。
 
+        官方搜索页使用 curl_cffi 动态轮换浏览器 TLS 指纹重试；若全部指纹仍
+        返回人机验证页，则回退到 360 搜索的 cnblogs 站点索引读取公开文章候选。
+
         Args:
             keyword: 搜索关键词。
             page: 从 1 开始的页码。
@@ -167,33 +307,53 @@ class CNBlogsParser(BaseParser):
             按搜索页顺序排列的公开文章候选。
 
         Raises:
-            VerificationRequiredError: 搜索页要求人机验证。
+            VerificationRequiredError: 官方搜索与回退索引均要求人机验证。
             ContentUnavailableError: 搜索请求失败或响应无效。
         """
         keyword = keyword.strip()
         if not keyword or count <= 0:
             return []
         page = max(page, 1)
-        headers = dict(self.SEARCH_HEADERS)
-        if cookie := self._search_cookie_header():
-            headers["Cookie"] = cookie
         query = urlencode({"Keywords": keyword, "pageindex": page})
-        try:
-            html, _ = await fetch_public_page(
-                self.session,
-                f"{self.SEARCH_URL}?{query}",
-                ("cnblogs.com",),
-                headers=headers,
-            )
-        except (ClientError, TimeoutError, ParseException) as exc:
-            raise ContentUnavailableError("博客园搜索暂不可用") from exc
-        page_soup = BeautifulSoup(html, "html.parser")
-        if "请完成人机验证" in html or page_soup.select_one("#captcha-button"):
+        has_cookie = bool(self._search_cookie_header())
+        official_attempts = (
+            self.MAX_FETCH_ATTEMPTS if has_cookie else self.NO_COOKIE_FETCH_ATTEMPTS
+        )
+        response = await self._get(
+            f"{self.SEARCH_URL}?{query}",
+            self._search_headers(),
+            self._is_official_verification,
+            attempts=official_attempts,
+        )
+        if not self._is_official_verification(response):
+            if response.status_code != 200:
+                raise ContentUnavailableError(
+                    f"博客园搜索暂不可用（HTTP {response.status_code}）"
+                )
+            return self._parse_official_results(response.text)
+
+        fallback_query = urlencode(
+            {"q": f"site:cnblogs.com {keyword}", "pn": page}
+        )
+        fallback = await self._get(
+            f"{self.SEARCH_FALLBACK_URL}?{fallback_query}",
+            dict(self.SEARCH_FALLBACK_HEADERS),
+            self._is_fallback_verification,
+        )
+        if self._is_fallback_verification(fallback):
             raise VerificationRequiredError(
-                "博客园搜索需要完成网页人机验证，请在浏览器打开 "
-                "https://zzkx.cnblogs.com/s/blogpost 完成验证，并把 Cookie 中的 "
-                "zzk-captcha 填入博客园平台配置后重试"
+                "博客园搜索需要完成网页人机验证；请稍后重试，或在博客园平台配置中"
+                "填写浏览器完成验证后的 zzk-captcha Cookie"
             )
+        if fallback.status_code != 200:
+            raise ContentUnavailableError(
+                f"博客园搜索暂不可用（HTTP {fallback.status_code}）"
+            )
+        return self._parse_fallback_results(fallback.text)
+
+    def _parse_official_results(self, html: str) -> list[Post]:
+        """Parse candidates from the official CNBlogs search page."""
+        page_soup = BeautifulSoup(html, "html.parser")
         result = page_soup.select_one("#searchResult")
         if result is None:
             raise ContentUnavailableError("博客园搜索页面无效")
@@ -263,6 +423,63 @@ class CNBlogsParser(BaseParser):
                     ),
                     view_count=_parse_labeled_count(
                         item.select_one(".searchItemInfo-views")
+                    ),
+                )
+            )
+        return candidates
+
+    def _parse_fallback_results(self, html: str) -> list[Post]:
+        """Parse canonical CNBlogs articles from the fallback site search."""
+        page_soup = BeautifulSoup(html, "html.parser")
+        candidates: list[Post] = []
+        seen: set[str] = set()
+        for item in page_soup.select("li.res-list"):
+            link = item.select_one("h3.res-title a") or item.select_one("h3 a")
+            if link is None:
+                continue
+            # 360 结果标题链接带有未加密的原始地址 data-mdurl；不使用跳转地址。
+            raw_url = link.get("data-mdurl")
+            resolved = self._canonical_article_url(raw_url)
+            if resolved is None:
+                continue
+            url, blog, article_id = resolved
+            if url in seen:
+                continue
+            title = _clean_text(link.get_text("", strip=True))
+            if not title:
+                continue
+            seen.add(url)
+            summary_node = (
+                item.select_one(".res-list-summary")
+                or item.select_one(".res-desc")
+            )
+            summary = (
+                _clean_text(summary_node.get_text("", strip=True))
+                if summary_node is not None
+                else ""
+            )
+            if summary == title:
+                summary = ""
+            elif len(summary) > self.MAX_SUMMARY_LENGTH:
+                summary = summary[: self.MAX_SUMMARY_LENGTH].rstrip() + "…"
+            author_name = ""
+            author_match = re.search(r" - ([^-]+) - 博客园$", title)
+            if author_match is not None:
+                author_name = _clean_text(author_match.group(1))
+            candidates.append(
+                Post(
+                    platform=self.platform,
+                    contents=None,
+                    source_id=article_id,
+                    title=title,
+                    summary=summary,
+                    url=url,
+                    author=Author(
+                        author_name or blog,
+                        profile_url=f"https://www.cnblogs.com/{blog}/",
+                    ),
+                    timestamp=_parse_fallback_date(
+                        item.get_text(" ", strip=True)
                     ),
                 )
             )
