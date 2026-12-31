@@ -1,10 +1,16 @@
 """Exercise CNBlogs article parsing."""
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import call
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from bs4 import BeautifulSoup
 
+from data.plugins.astrbot_plugin_parser.core.exception import (
+    ContentUnavailableError,
+    VerificationRequiredError,
+)
 from data.plugins.astrbot_plugin_parser.core.models import (
     ImageContent,
     MarkdownContent,
@@ -210,3 +216,189 @@ async def test_cnblogs_uses_matching_public_feed_avatar(
     else:
         assert result.author.avatar is None
         downloader.download.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cnblogs_search_parses_candidates_and_filters_non_articles(
+    make_parser, http, body_response
+):
+    parser = make_parser(
+        CNBlogsParser,
+        cookies="zzk-captcha=verified-token; account_session=mysession",
+    )
+    search_html = """
+    <div id="searchInfo">找到相关内容 1014088 篇</div>
+    <div id="searchResult"><div class="forflow">
+      <div class="searchItem">
+        <h3 class="searchItemTitle"><a href="https://www.cnblogs.com/happyframework/p/3255962.html"><strong>Python</strong>：<strong>Python</strong>学习总结 - 幸福框架</a></h3>
+        <span class="searchCon">弱类型允许不安全的类型转换，<strong>Python</strong>和Ruby是强类型的。</span>
+        <div class="searchItemInfo">
+          <span class="searchItemInfo-userName"><a href="https://www.cnblogs.com/happyframework/">幸福框架</a></span>
+          <span class="searchItemInfo-publishDate">2013-08-15</span>
+          <span class="searchItemInfo-good">推荐(96)</span>
+          <span class="searchItemInfo-comments">评论(59)</span>
+          <span class="searchItemInfo-views">浏览(81632)</span>
+        </div>
+      </div>
+      <div class="searchItem">
+        <h3 class="searchItemTitle"><a href="https://www.cnblogs.com/linhaifeng/articles/7133167.html">Python入门 - linhaifeng</a></h3>
+        <span class="searchCon">Python入门摘要</span>
+        <div class="searchItemInfo">
+          <span class="searchItemInfo-userName"><a href="https://www.cnblogs.com/linhaifeng/">linhaifeng</a></span>
+          <span class="searchItemInfo-publishDate">2017-07-07</span>
+          <span class="searchItemInfo-good">推荐(50)</span>
+          <span class="searchItemInfo-comments">评论(37)</span>
+          <span class="searchItemInfo-views">浏览(75468)</span>
+        </div>
+      </div>
+      <div class="searchItem">
+        <h3 class="searchItemTitle"><a href="https://www.cnblogs.com/huxi/archive/2010/06/26/1765808.html">Python线程指南</a></h3>
+        <span class="searchCon">本文介绍Python线程。</span>
+        <div class="searchItemInfo">
+          <span class="searchItemInfo-userName"><a href="https://www.cnblogs.com/huxi/">astralwind</a></span>
+          <span class="searchItemInfo-publishDate">2010-06-26</span>
+          <span class="searchItemInfo-good">推荐(67)</span>
+          <span class="searchItemInfo-comments">评论(31)</span>
+          <span class="searchItemInfo-views">浏览(106747)</span>
+        </div>
+      </div>
+      <div class="searchItem">
+        <h3 class="searchItemTitle"><a href="https://www.cnblogs.com/voidking/p/python-crawler-base.html">Python爬虫基础</a></h3>
+        <span class="searchCon">Python爬虫基础摘要</span>
+        <div class="searchItemInfo">
+          <span class="searchItemInfo-userName"><a href="https://www.cnblogs.com/voidking/">VoidKing</a></span>
+          <span class="searchItemInfo-publishDate">2017-01-22</span>
+        </div>
+      </div>
+      <div class="searchItem">
+        <h3 class="searchItemTitle"><a href="https://www.cnblogs.com/happyframework/p/3255962.html">重复结果</a></h3>
+      </div>
+      <div class="searchItem">
+        <h3 class="searchItemTitle"><a href="https://example.com/other/p/123.html">站外结果</a></h3>
+      </div>
+    </div></div>
+    """
+    http.get.side_effect = [body_response(search_html)]
+
+    results = await parser.search("Python", page=2, count=3)
+
+    assert len(results) == 4
+    first, second, third, fourth = results
+    assert first.source_id == "3255962"
+    assert first.url == "https://www.cnblogs.com/happyframework/p/3255962.html"
+    assert first.title == "Python：Python学习总结 - 幸福框架"
+    assert first.summary == "弱类型允许不安全的类型转换，Python和Ruby是强类型的。"
+    assert first.author and first.author.name == "幸福框架"
+    assert first.author.profile_url == "https://www.cnblogs.com/happyframework/"
+    assert first.timestamp == int(
+        datetime(2013, 8, 15, tzinfo=timezone(timedelta(hours=8))).timestamp()
+    )
+    assert (first.like_count, first.comment_count, first.view_count) == (
+        96,
+        59,
+        81632,
+    )
+    assert first.contents is None
+
+    assert second.source_id == "7133167"
+    assert second.url == "https://www.cnblogs.com/linhaifeng/articles/7133167.html"
+    assert third.source_id == "1765808"
+    assert third.url == (
+        "https://www.cnblogs.com/huxi/archive/2010/06/26/1765808.html"
+    )
+    assert fourth.source_id == "python-crawler-base"
+    assert fourth.url == (
+        "https://www.cnblogs.com/voidking/p/python-crawler-base.html"
+    )
+    assert fourth.author and fourth.author.name == "VoidKing"
+    assert (fourth.like_count, fourth.comment_count, fourth.view_count) == (
+        None,
+        None,
+        None,
+    )
+
+    request = http.get.call_args
+    request_url = request.args[0]
+    assert urlsplit(request_url).path == "/s/blogpost"
+    assert parse_qs(urlsplit(request_url).query) == {
+        "Keywords": ["Python"],
+        "pageindex": ["2"],
+    }
+    headers = request.kwargs["headers"]
+    assert headers["Cookie"] == "zzk-captcha=verified-token"
+    assert "account_session" not in headers["Cookie"]
+
+
+@pytest.mark.asyncio
+async def test_cnblogs_search_allows_empty_result_and_skips_disabled_count(
+    make_parser, http, body_response
+):
+    parser = make_parser(CNBlogsParser)
+    empty_page = (
+        '<div id="searchInfo">找到相关内容 0 篇</div>'
+        '<div id="searchResult"><div class="forflow"></div></div>'
+    )
+    http.get.side_effect = [body_response(empty_page)]
+
+    assert await parser.search("no-such-term") == []
+    assert await parser.search("no-such-term", count=0) == []
+    assert await parser.search("   ") == []
+    assert http.get.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_cnblogs_search_requires_verification_cookie_when_challenged(
+    make_parser, http, body_response
+):
+    parser = make_parser(CNBlogsParser)
+    http.get.side_effect = [
+        body_response(
+            '<div id="searchResult"><p>请完成人机验证</p>'
+            '<button id="captcha-button">验证</button></div>'
+        )
+    ]
+
+    with pytest.raises(VerificationRequiredError, match="zzk-captcha"):
+        await parser.search("python")
+
+
+@pytest.mark.asyncio
+async def test_cnblogs_search_reports_unavailable_and_invalid_pages(
+    make_parser, http, body_response
+):
+    parser = make_parser(CNBlogsParser)
+    http.get.side_effect = [TimeoutError()]
+    with pytest.raises(ContentUnavailableError, match="搜索暂不可用"):
+        await parser.search("python")
+
+    http.get.side_effect = [body_response("<html><body>unexpected</body></html>")]
+    with pytest.raises(ContentUnavailableError, match="页面无效"):
+        await parser.search("python")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.cnblogs.com/linhaifeng/articles/7133167.html",
+        "https://www.cnblogs.com/huxi/archive/2010/06/26/1765808.html",
+        "https://www.cnblogs.com/voidking/p/python-crawler-base.html",
+    ],
+)
+async def test_cnblogs_parses_search_result_canonical_urls(
+    make_parser, http, body_response, url
+):
+    parser = make_parser(CNBlogsParser)
+    http.get.side_effect = [
+        body_response(
+            '<h1 id="cb_post_title_url">Article</h1>'
+            '<div id="cnblogs_post_body"><p>Body</p></div>'
+        )
+    ]
+
+    result = await parser.parse(*parser.search_url(url))
+
+    assert result.title == "Article"
+    assert body_text(result) == "Body"
+    assert http.get.call_args.args[0] == url
+

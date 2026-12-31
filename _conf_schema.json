@@ -1204,6 +1204,12 @@
                         "description": "使用代理",
                         "type": "bool",
                         "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "仅关键词搜索需要时填写：博客园搜索页可能要求人机验证。请在浏览器打开 https://zzkx.cnblogs.com/s/blogpost 完成验证后，把 Cookie 中的 zzk-captcha 复制到这里（也可粘贴完整 Cookie，搜索仅使用 zzk-captcha）。",
+                        "type": "text",
+                        "default": ""
                     }
                 }
             },
@@ -1664,7 +1670,8 @@
             {
                 "__template_key": "cnblogs",
                 "enable": false,
-                "use_proxy": false
+                "use_proxy": false,
+                "cookies": ""
             },
             {
                 "__template_key": "lofter",
