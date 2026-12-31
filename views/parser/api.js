@@ -55,6 +55,10 @@ export function checkLogin(platform) {
   return bridge.apiPost("login/check", { platform });
 }
 
+export function submitLoginVerification(id, result) {
+  return bridge.apiPost("login/verification", { id, result });
+}
+
 export function subscribeLogin(platform, handlers) {
   return bridge.subscribeSSE("login", handlers, { platform });
 }

@@ -3,6 +3,7 @@ import {
   listPlatforms,
   setPlatformCookies,
   setPlatformEnabled,
+  submitLoginVerification,
   subscribeLogin,
   unsubscribeLogin,
 } from "./api.js";
@@ -25,11 +26,19 @@ export function setupPlatformManagement(onPlatformsChanged) {
   const placeholder = byId("login-placeholder");
   const qr = byId("qr");
   const loginMessage = byId("login-status");
+  const verificationBox = byId("login-verification");
+  const verificationWidget = byId("login-verification-widget");
+  const verificationStart = byId("start-login-verification");
+  const verificationError = byId("login-verification-error");
   const retry = byId("retry-login");
   let loadAttempt = 0;
   let cookiePlatform;
   let loginPlatform;
   let loginStatus = "starting";
+  let loginMessageText = "";
+  let activeVerification;
+  let verificationHandle;
+  let verificationToken = 0;
   let subscription;
   let loginAttempt = 0;
 
@@ -46,22 +55,131 @@ export function setupPlatformManagement(onPlatformsChanged) {
     cookieError.textContent = key ? t(key) : "";
   }
 
+  function cleanupVerification() {
+    verificationToken++;
+    if (verificationHandle) {
+      try { verificationHandle.close?.(); } catch {}
+      verificationHandle = undefined;
+    }
+    activeVerification = undefined;
+    verificationWidget.replaceChildren();
+    verificationStart.hidden = true;
+    verificationStart.disabled = false;
+    verificationError.hidden = true;
+    verificationError.textContent = "";
+  }
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = src;
+      script.async = true;
+      script.referrerPolicy = "no-referrer";
+      const timer = setTimeout(() => {
+        script.remove();
+        reject(new Error("timeout"));
+      }, 15000);
+      script.addEventListener("load", () => {
+        clearTimeout(timer);
+        script.remove();
+        resolve();
+      }, { once: true });
+      script.addEventListener("error", () => {
+        clearTimeout(timer);
+        script.remove();
+        reject(new Error("script"));
+      }, { once: true });
+      document.head.append(script);
+    });
+  }
+
+  function showVerificationError(message) {
+    verificationError.textContent = message || t("verificationFailed");
+    verificationError.hidden = false;
+  }
+
+  function setupVerification(payload) {
+    cleanupVerification();
+    activeVerification = payload;
+    if (!payload || !payload.available) {
+      if (payload?.error) showVerificationError(payload.error);
+      return;
+    }
+    const scripts = Array.isArray(payload.scripts) ? payload.scripts : [];
+    if (!payload.id || scripts.length !== 2) {
+      activeVerification = { ...payload, available: false };
+      showVerificationError();
+      return;
+    }
+    const token = ++verificationToken;
+    verificationStart.hidden = false;
+    verificationStart.disabled = true;
+    (async () => {
+      try {
+        for (const src of scripts) await loadScript(src);
+        if (token !== verificationToken) return;
+        if (!window.ZS_CAP || typeof window.ZS_CAP.init !== "function") {
+          throw new Error("captcha unavailable");
+        }
+        const handle = await window.ZS_CAP.init({
+          element: verificationWidget,
+          enableClose: true,
+          callback: (result) => {
+            if (token !== verificationToken) return;
+            const ticket = result && typeof result.result === "string"
+              ? result.result : "";
+            if (!ticket) return;
+            verificationError.hidden = true;
+            submitLoginVerification(payload.id, ticket).then((outcome) => {
+              if (token !== verificationToken) return;
+              if (outcome?.success) {
+                verificationStart.hidden = true;
+              } else {
+                showVerificationError(outcome?.message);
+              }
+            }).catch(() => {
+              if (token === verificationToken) showVerificationError();
+            });
+          },
+        });
+        if (token !== verificationToken) {
+          try { handle?.close?.(); } catch {}
+          return;
+        }
+        verificationHandle = handle;
+        verificationStart.disabled = false;
+        try { handle?.show?.(); } catch {}
+      } catch {
+        if (token !== verificationToken) return;
+        verificationStart.disabled = false;
+        showVerificationError();
+      }
+    })();
+  }
+
   function updateLogin() {
     byId("login-title").textContent = `${loginPlatform.display_name} · ${t("login")}`;
-    loginMessage.textContent = t(`loginStates.${loginStatus}`);
+    loginMessage.textContent = loginMessageText || t(`loginStates.${loginStatus}`);
     loginMessage.dataset.state = loginStatus;
     const active = activeLoginStatuses.includes(loginStatus);
+    const verifying = loginStatus === "verification_required"
+      && Boolean(activeVerification?.available);
+    const showVerification = loginStatus === "verification_required"
+      && Boolean(activeVerification);
     stage.hidden = !active;
+    verificationBox.hidden = !showVerification;
     if (!active) {
       qr.hidden = true;
       qr.removeAttribute("src");
     }
     placeholder.hidden = !qr.hidden;
-    retry.hidden = active || loginStatus === "success";
+    retry.hidden = active || loginStatus === "success" || verifying;
   }
 
   function stopLogin() {
     loginAttempt++;
+    cleanupVerification();
+    loginMessageText = "";
     if (subscription) {
       unsubscribeLogin(subscription).catch(() => {});
       subscription = undefined;
@@ -71,6 +189,8 @@ export function setupPlatformManagement(onPlatformsChanged) {
   async function startLogin() {
     stopLogin();
     const current = loginAttempt;
+    cleanupVerification();
+    loginMessageText = "";
     qr.hidden = true;
     qr.removeAttribute("src");
     loginStatus = "starting";
@@ -81,6 +201,12 @@ export function setupPlatformManagement(onPlatformsChanged) {
           if (loginAttempt !== current) return;
           const data = event.parsed || {};
           loginStatus = data.status || "failed";
+          loginMessageText = typeof data.message === "string" ? data.message : "";
+          if (loginStatus === "verification_required" && data.verification) {
+            setupVerification(data.verification);
+          } else {
+            cleanupVerification();
+          }
           if (data.qr && loginStatus === "qr_ready") {
             qr.src = `data:image/png;base64,${data.qr}`;
             qr.hidden = false;
@@ -290,6 +416,9 @@ export function setupPlatformManagement(onPlatformsChanged) {
     cookieForm.reset();
     cookiePlatform = undefined;
     showCookieError();
+  });
+  verificationStart.addEventListener("click", () => {
+    try { verificationHandle?.show?.(); } catch {}
   });
   retry.addEventListener("click", startLogin);
   loginDialog.addEventListener("close", () => {

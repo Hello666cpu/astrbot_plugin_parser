@@ -932,6 +932,10 @@ dialog::backdrop { background: rgb(0 0 0 / .55); }
 .login-status[data-state="scanned"] { color: var(--accent); }
 .login-status[data-state="success"] { color: var(--credential-success); font-weight: 700; }
 .login-status:is([data-state="failed"], [data-state="save_failed"], [data-state="credentials_rejected"]) { color: var(--error); }
+.login-verification { display: grid; justify-items: center; gap: 10px; width: 100%; }
+.login-verification[hidden] { display: none; }
+.login-verification-widget { display: grid; place-items: center; width: 100%; min-height: 48px; }
+.login-verification-widget:empty { min-height: 0; }
 .image-dialog { width: fit-content; min-width: 96px; min-height: 64px; max-width: calc(100% - 24px); padding: 10px; }
 .image-dialog :is(img, video) { display: block; max-width: min(100%, 1100px); max-height: min(85vh, calc(100vh - 100px)); object-fit: contain; margin-inline: auto; }
 .image-gallery-dialog, .image-dialog:has(.image-preview-stage video:not([hidden])) { width: min(960px, calc(100% - 24px)); }

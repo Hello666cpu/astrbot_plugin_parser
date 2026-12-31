@@ -29,6 +29,7 @@ from ...utils.url import (
     is_trusted_https_url,
 )
 from .signature import build_zse_headers
+from .verification import ZhihuVerification
 
 
 class ZhihuLoginProvider(QRLoginProvider):
@@ -52,7 +53,7 @@ class ZhihuLoginProvider(QRLoginProvider):
     XSRF_COOKIE_NAME = "_xsrf"
     COOKIE_NAMES = ("z_c0", "d_c0")
     LOGIN_HOST_SUFFIXES = ("zhihu.com",)
-    RISK_CONTROL_CODES = frozenset({40321, 410001})
+    RISK_CONTROL_CODES = frozenset({40321, 40352, 410001})
     RATE_LIMIT_MARKERS = (
         "rate limit",
         "too many requests",
@@ -204,7 +205,7 @@ class ZhihuLoginProvider(QRLoginProvider):
                         location = response.headers.get("Location", "")
                         redirect_url = urljoin(current_url, location)
                         if self._is_verification_url(redirect_url):
-                            raise self._verification_error()
+                            raise await self._verification_error_for(redirect_url)
                         if (
                             redirect_count >= self.MAX_BOOTSTRAP_REDIRECTS
                             or not self._is_trusted_https_url(redirect_url)
@@ -335,11 +336,16 @@ class ZhihuLoginProvider(QRLoginProvider):
                 )
                 content_type = response.headers.get("Content-Type", "").lower()
                 if response.status_code in {401, 403, 429}:
-                    raise self._http_status_error(
+                    error = self._http_status_error(
                         response.status_code,
                         content=content,
                         headers=response.headers,
                     )
+                    if isinstance(error, PlatformVerificationRequired):
+                        redirect = self._redirect_from_content(content)
+                        if redirect:
+                            raise await self._verification_error_for(redirect)
+                    raise error
                 if (
                     response.status_code == 400
                     and method == "POST"
@@ -363,6 +369,9 @@ class ZhihuLoginProvider(QRLoginProvider):
         if not isinstance(payload, dict):
             raise PlatformLoginError("知乎登录服务返回了无效响应。")
         if self._requires_verification(payload):
+            redirect = self._redirect_from_payload(payload)
+            if redirect:
+                raise await self._verification_error_for(redirect)
             raise self._verification_error()
         return payload
 
@@ -440,6 +449,8 @@ class ZhihuLoginProvider(QRLoginProvider):
                         "人机验证",
                         "安全验证",
                         "设备验证",
+                        "点击下方验证",
+                        "验证按钮",
                     )
                 ):
                     return True
@@ -514,8 +525,64 @@ class ZhihuLoginProvider(QRLoginProvider):
     def _verification_error() -> PlatformVerificationRequired:
         return PlatformVerificationRequired(
             "知乎登录触发了平台人机或设备验证，"
-            "当前私聊流程无法继续，请稍后重试或手工配置 Cookies。"
+            "请重新发起登录并在插件弹窗中完成验证。"
         )
+
+    async def _verification_error_for(
+        self, redirect_url: str | None
+    ) -> PlatformVerificationRequired:
+        verification = (
+            ZhihuVerification.from_redirect(self, redirect_url)
+            if redirect_url
+            else None
+        )
+        if verification is not None:
+            await self._ensure_anonymous_session()
+            await verification.prepare()
+            return PlatformVerificationRequired(
+                "知乎登录需要完成安全验证，请在插件弹窗中继续验证。",
+                verification=verification,
+            )
+        return self._verification_error()
+
+    async def _ensure_anonymous_session(self) -> None:
+        """Collect ``d_c0`` and ``_xsrf`` before requesting captcha scripts."""
+        if self._cookie_value("d_c0") and self._cookie_value(self.XSRF_COOKIE_NAME):
+            return
+        try:
+            if not self._cookie_value("d_c0"):
+                await self._request_bootstrap("POST", self.UDID_URL, json_body={})
+            if not self._cookie_value(self.XSRF_COOKIE_NAME):
+                await self._request_bootstrap("GET", self.CAPTCHA_URL)
+        except PlatformLoginError:
+            # A challenge on a bootstrap endpoint is handled by the normal
+            # verification flow when the next request is attempted.
+            return
+
+    @classmethod
+    def _redirect_from_content(cls, content: bytes) -> str:
+        try:
+            payload = json.loads(content)
+        except (TypeError, ValueError):
+            return ""
+        return cls._redirect_from_payload(payload) if isinstance(payload, dict) else ""
+
+    @classmethod
+    def _redirect_from_payload(cls, payload: dict) -> str:
+        containers = [payload]
+        for key in ("data", "error"):
+            value = payload.get(key)
+            if isinstance(value, dict):
+                containers.append(value)
+        for container in containers:
+            redirect = container.get("redirect")
+            if (
+                isinstance(redirect, str)
+                and cls._is_trusted_https_url(redirect)
+                and cls._is_verification_url(redirect)
+            ):
+                return redirect
+        return ""
 
     @staticmethod
     def _rate_limit_error() -> PlatformLoginError:

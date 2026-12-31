@@ -16,6 +16,10 @@ class PlatformLoginError(ValueError):
 class PlatformVerificationRequired(PlatformLoginError):
     """Indicate that the platform requires an extra verification step."""
 
+    def __init__(self, message: str, *, verification: object | None = None) -> None:
+        super().__init__(message)
+        self.verification = verification
+
 
 class PlatformBrowserCookieRequired(PlatformLoginError):
     """Indicate that the platform requires an identifier from its browser session."""
