@@ -71,6 +71,7 @@ from .utils.chat import (
 )
 from .utils.counts import interaction_count_labels
 from .utils.live_photo import combine_live_photos
+from .utils.references import PostReferenceStore
 from .utils.transcode import transcode_video_audio_to_lc
 
 
@@ -90,10 +91,20 @@ class MessageSender:
         config: PluginConfig,
         service: ParserService,
         renderer: PostCardRenderer,
+        *,
+        references: PostReferenceStore | None = None,
     ):
         self.cfg = config
         self.service = service
         self.renderer = renderer
+        self.references = references
+
+    def _understand_enabled(self) -> bool:
+        try:
+            settings = self.cfg.understand
+        except (AttributeError, TypeError):
+            return False
+        return getattr(settings, "enable", False) is True
 
     async def send_search_candidates(
         self, event: AstrMessageEvent, image_bytes: bytes
@@ -667,10 +678,42 @@ class MessageSender:
         return chains
 
     async def _send_chain(
-        self, event: AstrMessageEvent, chain: list[BaseMessageComponent]
+        self,
+        event: AstrMessageEvent,
+        chain: list[BaseMessageComponent],
+        post: Post | None = None,
     ) -> Exception | None:
+        message_id: str | int | None = None
         try:
-            await event.send(event.chain_result(chain))
+            message = event.chain_result(chain)
+            capture_id = (
+                post is not None
+                and self.references is not None
+                and self._understand_enabled()
+                and isinstance(event, AiocqhttpMessageEvent)
+                and not any(isinstance(seg, (Node, Nodes, File)) for seg in chain)
+            )
+            if capture_id:
+                payload = await AiocqhttpMessageEvent._parse_onebot_json(message)
+                if payload:
+                    params: dict[str, object] = {"message": payload}
+                    raw = getattr(event.message_obj, "raw_message", None)
+                    if isinstance(raw, dict) and raw.get("self_id"):
+                        params["self_id"] = raw["self_id"]
+                    if event.is_private_chat():
+                        params["user_id"] = event.get_sender_id()
+                        action = "send_private_msg"
+                    else:
+                        params["group_id"] = event.get_group_id()
+                        action = "send_group_msg"
+                    response = await event.bot.api.call_action(action, **params)
+                    if isinstance(response, dict):
+                        message_id = response.get("message_id")
+                    event._has_send_oper = True
+                else:
+                    await event.send(message)
+            else:
+                await event.send(message)
         except Exception as exc:
             logger.error(
                 "Failed to send parser result: %s, segments=%s",
@@ -678,6 +721,14 @@ class MessageSender:
                 self._collect_seg_meta(chain),
             )
             return exc
+        if (
+            post is not None
+            and self.references is not None
+            and self._understand_enabled()
+        ):
+            if not isinstance(message_id, (str, int)) or str(message_id) == "0":
+                message_id = None
+            self.references.record(event.unified_msg_origin, post, message_id)
         return None
 
     async def _send_media_only(
@@ -843,7 +894,7 @@ class MessageSender:
         all_sent = True
         while pending:
             chain = pending.popleft()
-            error = await self._send_chain(event, chain)
+            error = await self._send_chain(event, chain, post)
             if (
                 isinstance(error, ActionFailed)
                 and isinstance(batch := chain[0], Nodes)
@@ -864,7 +915,8 @@ class MessageSender:
                 )
                 for chunk in re.findall(r"[\s\S]{1,1800}", fallback):
                     sent = (
-                        await self._send_chain(event, [Plain(chunk)]) is None and sent
+                        await self._send_chain(event, [Plain(chunk)], post) is None
+                        and sent
                     )
             all_sent = sent and all_sent
         return all_sent

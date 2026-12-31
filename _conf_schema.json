@@ -595,6 +595,59 @@
             }
         }
     },
+    "understand": {
+        "collapsed": true,
+        "description": "AI 理解（引用追问）",
+        "type": "object",
+        "items": {
+            "enable": {
+                "description": "启用引用追问",
+                "hint": "开启后，引用机器人发送的解析结果并发送「总结」或具体问题，会基于该帖标题、正文和配图调用已配置的对话模型回答。关闭时不调用模型。",
+                "type": "bool",
+                "default": false
+            },
+            "provider_id": {
+                "description": "理解模型提供商",
+                "hint": "选择 AstrBot 中已配置的文字对话提供商；分析配图需选择支持图片输入的模型。留空时使用当前默认对话模型。模型密钥沿用该提供商已有配置，不会把平台登录凭据发送给模型。",
+                "type": "string",
+                "_special": "select_provider",
+                "default": ""
+            },
+            "timeout": {
+                "description": "理解超时时长（秒）",
+                "hint": "从开始处理到模型返回结果的最长时间，超时后提示暂时不可用。",
+                "type": "int",
+                "slider": {
+                    "min": 10,
+                    "max": 500,
+                    "step": 10
+                },
+                "default": 60
+            },
+            "max_input_chars": {
+                "description": "理解输入字数上限",
+                "hint": "发送给模型的标题、正文、摘要和配图说明的最大字符数，超出部分会截断并标注。",
+                "type": "int",
+                "slider": {
+                    "min": 1000,
+                    "max": 24000,
+                    "step": 1000
+                },
+                "default": 12000
+            },
+            "max_images": {
+                "description": "理解配图数量上限",
+                "hint": "每条帖子最多发送给模型的配图数量，超出的配图不会发送给模型。",
+                "type": "int",
+                "slider": {
+                    "min": 0,
+                    "max": 9,
+                    "step": 1
+                },
+                "default": 4
+            }
+        }
+    },
     "parsers_template": {
         "description": "解析器",
         "type": "template_list",

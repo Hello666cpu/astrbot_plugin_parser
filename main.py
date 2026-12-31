@@ -34,7 +34,9 @@ from .core.utils.share import (
     normalize_card_title,
     search_title_keywords,
 )
+from .core.utils.references import PostReferenceStore
 from .core.utils.time import format_duration
+from .core.utils.understand import UnderstandService
 from .core.web_controller import WebController
 
 SEARCH_COMMANDS = {
@@ -79,8 +81,15 @@ class ParserPlugin(Star):
         super().__init__(context)
         self.cfg = PluginConfig(config, context=context)
         self.service = ParserService(self.cfg)
+        self.references = PostReferenceStore()
+        self.understand = UnderstandService(self.cfg, self.service)
         self.card_renderer = PostCardRenderer(self.cfg, self.service)
-        self.sender = MessageSender(self.cfg, self.service, self.card_renderer)
+        self.sender = MessageSender(
+            self.cfg,
+            self.service,
+            self.card_renderer,
+            references=self.references,
+        )
         self.search_renderer = SearchCandidateRenderer(self.cfg)
         self.search_selections = SearchSelectionManager(
             self.sender.recall_search_candidates
@@ -389,6 +398,10 @@ class ParserPlugin(Star):
                         search_card = extract_qq_share_card(text, raw_data)
 
         reply_seg = next((seg for seg in chain if isinstance(seg, Reply)), None)
+        if reply_seg and await self._handle_understand_followup(
+            event, reply_seg, text
+        ):
+            return
         if rules.enable_reply_parse and reply_seg:
             reply_texts = []
             reply_card = None
@@ -458,6 +471,32 @@ class ParserPlugin(Star):
             fallback=fallback,
             send_post=partial(self.sender.send_post, event),
         )
+
+    async def _handle_understand_followup(
+        self, event: AstrMessageEvent, reply_seg: Reply, text: str
+    ) -> bool:
+        understand = getattr(self, "understand", None)
+        references = getattr(self, "references", None)
+        if understand is None or references is None or not understand.enabled:
+            return False
+        post = references.lookup(
+            event.unified_msg_origin,
+            reply_seg,
+            self_id=str(event.get_self_id() or ""),
+        )
+        if post is None:
+            return False
+        question = (text or "").strip() or "请总结这条帖子"
+        try:
+            answer = await understand.answer(post, question)
+        except Exception:
+            logger.exception("Failed to answer quoted post question")
+            answer = "AI 理解暂时不可用，请稍后重试。"
+        if not answer:
+            return False
+        await event.send(event.plain_result(answer))
+        event.stop_event()
+        return True
 
     async def _parse_share_card(self, card: QQShareCard, target: str) -> Post | None:
         """Resolve a title-only QQ share card using an exact title match."""
