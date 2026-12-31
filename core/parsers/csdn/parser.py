@@ -7,28 +7,30 @@ from urllib.parse import urlencode, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
-from ..cache import Page, PagePosition
-from ..config import PluginConfig
-from ..downloaders import AiohttpDownloader
-from ..exception import ContentUnavailableError, ParseException
-from ..models import (
+from ...cache import Page, PagePosition
+from ...config import PluginConfig
+from ...downloaders import AiohttpDownloader
+from ...exception import ContentUnavailableError, ParseException
+from ...models import (
     Author,
     Comment,
     CommentThread,
     Platform,
     Post,
 )
-from ..utils.article import article_contents
-from ..utils.comments import (
+from ...utils.article import article_contents
+from ...utils.comments import (
     comment_media_url,
     fetch_comment_json,
     html_comment_content,
     parse_comment_count,
     parse_comment_id,
 )
-from ..utils.url import is_trusted_https_url
-from ..utils.webpage import fetch_public_page
-from .base import BaseParser, handle
+from ...utils.cookie import CookieJar
+from ...utils.url import is_trusted_https_url
+from ...utils.webpage import fetch_public_page
+from ..base import BaseParser, handle
+from .login import CSDNLogin, CSDNLoginProvider
 
 
 class CSDNParser(BaseParser):
@@ -40,6 +42,10 @@ class CSDNParser(BaseParser):
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
+        self.cookiejar = CookieJar(config, config.parser.csdn, domain="csdn.net")
+        login = CSDNLogin(config, CSDNLoginProvider)
+        self.login_flow = login.run
+        self.check_login = login.check
         self.downloader = AiohttpDownloader(config, proxy=self.proxy)
         self._resources.push_async_callback(self.downloader.close)
 
@@ -64,11 +70,14 @@ class CSDNParser(BaseParser):
             return []
 
         query = urlencode({"q": keyword, "t": "blog", "p": max(1, page), "ps": count})
+        headers = {"Accept": "application/json"}
+        if cookies := self.cookiejar.cookies_str:
+            headers["Cookie"] = cookies
         raw, _ = await fetch_public_page(
             self.session,
             f"https://so.csdn.net/api/v3/search?{query}",
             ("so.csdn.net",),
-            headers={"Accept": "application/json"},
+            headers=headers,
         )
         try:
             payload = json.loads(raw)
@@ -136,7 +145,12 @@ class CSDNParser(BaseParser):
         """
         account, article_id = searched.group("account", "id")
         url = f"https://blog.csdn.net/{account}/article/details/{article_id}"
-        html, final_url = await fetch_public_page(self.session, url, ("blog.csdn.net",))
+        headers = (
+            {"Cookie": cookies} if (cookies := self.cookiejar.cookies_str) else None
+        )
+        html, final_url = await fetch_public_page(
+            self.session, url, ("blog.csdn.net",), headers=headers
+        )
         page = BeautifulSoup(html, "html.parser")
         canonical = page.select_one("link[rel=canonical]")
         href = canonical.get("href") if canonical else None
@@ -207,7 +221,7 @@ class CSDNParser(BaseParser):
             f"https://blog.csdn.net/phoenix/web/v1/comment/list/{article_id}",
             "POST",
             params={"page": page, "size": limit, "fold": "unfold", "commentId": ""},
-            headers={"Referer": url},
+            headers=self._comment_headers(url),
         )
         data = payload.get("data")
         if (
@@ -248,3 +262,9 @@ class CSDNParser(BaseParser):
             next_position=page + 1 if rows else None,
             total=parse_comment_count(data.get("count")),
         )
+
+    def _comment_headers(self, url: str) -> dict[str, str]:
+        headers = {"Referer": url}
+        if cookies := self.cookiejar.cookies_str:
+            headers["Cookie"] = cookies
+        return headers

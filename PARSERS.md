@@ -279,7 +279,9 @@ WebUI 按移动端接口的评分顺序继续加载回帖。
 
 WebUI 按页码续载公开一级评论。
 
-实现见 [csdn.py](core/parsers/csdn.py)。测试见 [解析与搜索](tests/parsers/test_csdn.py) 和 [代码块与表格在线用例](tests/parsers/cases.toml)。
+支持在平台配置中选择「微信登录」或「CSDN App 登录」，再通过「扫码登录 CSDN」扫描对应二维码。微信登录使用微信扫一扫，CSDN App 登录使用 App「我的」左上角「扫一扫」。登录成功后自动保存 Cookie，并在搜索、文章和评论请求中携带登录态。
+
+实现见 [csdn/](core/parsers/csdn/)。测试见 [解析与搜索](tests/parsers/test_csdn.py)、[扫码登录](tests/parsers/csdn/test_login.py) 和 [代码块与表格在线用例](tests/parsers/cases.toml)。
 
 ## 博客园
 

@@ -1189,6 +1189,26 @@
                         "description": "使用代理",
                         "type": "bool",
                         "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "手填 Cookie 请求头内容，或扫码后自动保存。支持微信登录和 CSDN App 登录。",
+                        "type": "text",
+                        "default": ""
+                    },
+                    "login_type": {
+                        "description": "扫码登录方式",
+                        "hint": "选择扫码登录时使用的二维码类型。",
+                        "type": "string",
+                        "options": [
+                            "wechat",
+                            "app"
+                        ],
+                        "labels": [
+                            "微信登录",
+                            "CSDN App 登录"
+                        ],
+                        "default": "wechat"
                     }
                 }
             },
@@ -1659,7 +1679,9 @@
             {
                 "__template_key": "csdn",
                 "enable": false,
-                "use_proxy": false
+                "use_proxy": false,
+                "cookies": "",
+                "login_type": "wechat"
             },
             {
                 "__template_key": "cnblogs",

@@ -124,6 +124,7 @@ class ParserItem(ConfigNode):
     steam_api_key: str | None
     download_source: bool | None
     unpack_scene: bool | None
+    login_type: str | None
 
     @property
     def name(self) -> str:
