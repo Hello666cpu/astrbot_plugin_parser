@@ -346,6 +346,9 @@ export function setupPlatformManagement(onPlatformsChanged) {
             qr.hidden = false;
           }
           updateLogin();
+          if (loginStatus === "success" && loginDialog.open) {
+            loginDialog.close();
+          }
         },
         onClose() {
           if (loginAttempt === current && activeLoginStatuses.includes(loginStatus)) {
