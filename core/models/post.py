@@ -174,7 +174,7 @@ class Post:
     watermark: str = ""
     """平台要求展示在正文和卡片上的水印文字"""
     is_private: bool = False
-    """内容来自私密仓库（含 Internal），展示前需要二次确认。"""
+    """内容来自私有仓库（含 Internal），展示前需要二次确认。"""
 
     repo_visibility: str = ""
 

@@ -401,7 +401,7 @@ class ParserPlugin(Star):
         prefix = f"{platform} " if platform else ""
         await event.send(
             event.plain_result(
-                f"检测到 {prefix}私密仓库链接，解析结果可能包含敏感内容。"
+                f"检测到 {prefix}私有仓库链接，解析结果可能包含敏感内容。"
                 f"请在 {int(PRIVATE_CONFIRM_TTL)} 秒内回复「确认」继续解析，"
                 "回复「取消」放弃。"
             )
@@ -430,12 +430,12 @@ class ParserPlugin(Star):
                 return True
             sent = await self.sender.send_post(event, post)
             if not sent:
-                await event.send(event.plain_result("私密仓库内容发送失败，请稍后重试"))
+                await event.send(event.plain_result("私有仓库内容发送失败，请稍后重试"))
             event.stop_event()
             return True
         if choice in _PRIVATE_CANCEL_WORDS or choice.startswith(("取消", "放弃")):
             store.pop(key, None)
-            await event.send(event.plain_result("已取消解析私密仓库链接"))
+            await event.send(event.plain_result("已取消解析私有仓库链接"))
             event.stop_event()
             return True
         # A different message supersedes the pending confirmation.

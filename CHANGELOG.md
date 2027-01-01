@@ -1,15 +1,15 @@
 ## v2.4.7
 
 - CNB 支持免登录关键词搜索公开仓库、Issue 和 Pull Request：聊天可使用 `CNB搜索 <关键词>`，WebUI 可选择 CNB 搜索。搜索请求 `GET /search` 携带 `Accept: application/json` 与 `scope=public`，不发送登录 Cookie，按 `repo`、`issue`、`pull_request` 三类请求并过滤非公开可见性条目；三类结果按搜索请求数量平分向上取整并交替展示，仓库候选提供仓库路径、描述摘要、作者、链接和星标数，Issue/Pull Request 候选提供标题、摘要、作者及头像、链接、创建和更新时间、评论数，仓库候选复用新增的仓库主页解析，Issue/Pull Request 候选复用现有解析。
-- CNB 支持公开仓库主页链接（`https://cnb.cool/{repo}`）解析：通过网页版 JSON `Accept` 读取仓库路径、描述、星标/Fork 数、语言、许可证、创建/更新时间和作者，标题使用仓库路径并保留可见性校验、私密仓库水印/二次确认与密钥仓库强制拒绝规则；无 Cookie 时只接受公开仓库，有 Cookie 时先用页面 `__NEXT_DATA__` 核对可见性。
-- CNB 仓库可见性新增 `Post.repo_visibility`（`public`/`private`/`internal`/`secret`）；密钥仓库（`Secret`）强制禁止解析：配置 Cookie 时先读取页面确认可见性，发现密钥仓库立即抛出 `SecretRepositoryError`，不请求详情接口、不创建 Post、不加载评论；配置 Cookie 时无法确认页面可见性（HTML 失败或缺少 `slugVisibility`）直接拒绝解析（fail-closed）；`ParserService` 对解析结果再做集中拦截，聊天、LLM 解析工具和 WebUI 统一返回禁止提示（`密钥仓库不允许解析` / `secretRepositoryForbidden`）。仅私密仓库（`Private`/`Internal`）触发水印和二次确认，聊天与 WebUI 不再出现密钥仓库确认框；`Secret` 不再沿用私密仓库的 `is_private`/水印回退元数据兼容，仓库可见性仅允许 `public`/`private`/`internal`，其余未知值一律拒绝解析。
-- CNB 私密仓库确认提示文案调整为“检测到 CNB 私密仓库链接…”，在“检测到”与平台名之间补充空格。
+- CNB 支持公开仓库主页链接（`https://cnb.cool/{repo}`）解析：通过网页版 JSON `Accept` 读取仓库路径、描述、星标/Fork 数、语言、许可证、创建/更新时间和作者，标题使用仓库路径并保留可见性校验、私有仓库水印/二次确认与密钥仓库强制拒绝规则；无 Cookie 时只接受公开仓库，有 Cookie 时先用页面 `__NEXT_DATA__` 核对可见性。
+- CNB 仓库可见性新增 `Post.repo_visibility`（`public`/`private`/`internal`/`secret`）；密钥仓库（`Secret`）强制禁止解析：配置 Cookie 时先读取页面确认可见性，发现密钥仓库立即抛出 `SecretRepositoryError`，不请求详情接口、不创建 Post、不加载评论；配置 Cookie 时无法确认页面可见性（HTML 失败或缺少 `slugVisibility`）直接拒绝解析（fail-closed）；`ParserService` 对解析结果再做集中拦截，聊天、LLM 解析工具和 WebUI 统一返回禁止提示（`密钥仓库不允许解析` / `secretRepositoryForbidden`）。仅私有仓库（`Private`/`Internal`）触发水印和二次确认，聊天与 WebUI 不再出现密钥仓库确认框；`Secret` 不再沿用私有仓库的 `is_private`/水印回退元数据兼容，仓库可见性仅允许 `public`/`private`/`internal`，其余未知值一律拒绝解析。
+- CNB 私有仓库确认提示文案调整为“检测到 CNB 私有仓库链接…”，在“检测到”与平台名之间补充空格。
 - CNB 支持网页版微信扫码登录与 Cookie 校验（默认关闭）。扫码挑战由 `GET /login/state` 下发 `state`、`uuid` 和票据绑定 Cookie，二维码内容为 `/login/wx/jump?ticket={state}`；轮询携带绑定 Cookie 获取扫码/确认/过期状态，确认后保存会话 Cookie，并通过 `/user` 校验账号。登录弹窗按平台显示提示，CNB 显示“请使用手机微信 App 扫码验证”。
 - CNB 新增公开仓库 Issue 和 Pull Request 解析，读取标题、正文图文、作者、状态、时间、普通评论、审查结论和行内审查评论（显示文件路径与行号），支持评论分页和私有仓库登录 Cookie；详情接口使用网页版 JSON `Accept` 头，正文和评论中的图片按顺序提取并限制在 CNB 媒体域名下载。
-- 修复 CNB 私密仓库页面未下发水印文本时解析结果不显示水印的问题：私密仓库（`slugVisibility` 为 `Private`/`Internal`）在网页 `waterMark` 为空时改用当前登录账号 `authInfo.userName` 作为水印，公开仓库仍不显示水印。
-- CNB 私密仓库的 Issue 和 Pull Request 解析会从网页 `__NEXT_DATA__` 读取登录账号水印，WebUI 预览和聊天信息卡按斜向平铺显示水印；公开仓库或水印关闭时不显示，配置 Cookie 时页面读取失败或缺少可见性会拒绝解析（fail-closed），公开接口新增可选 `watermark` 字段。
+- 修复 CNB 私有仓库页面未下发水印文本时解析结果不显示水印的问题：私有仓库（`slugVisibility` 为 `Private`/`Internal`）在网页 `waterMark` 为空时改用当前登录账号 `authInfo.userName` 作为水印，公开仓库仍不显示水印。
+- CNB 私有仓库的 Issue 和 Pull Request 解析会从网页 `__NEXT_DATA__` 读取登录账号水印，WebUI 预览和聊天信息卡按斜向平铺显示水印；公开仓库或水印关闭时不显示，配置 Cookie 时页面读取失败或缺少可见性会拒绝解析（fail-closed），公开接口新增可选 `watermark` 字段。
 - CNB Issue、Pull Request、评论、审查和行内审查评论的作者信息优先依据 `author_user_context`/`author_meta` 中的 `npc.name` 识别 NPC，显示为“名称 NPC”，不再误用底层的普通账号头像和昵称；CodeBuddy NPC 使用网页配置中的昵称和 `/ai/{channel}/avatar` 头像，OCI NPC 使用 `npc.avatar` 对应的仓库原始文件地址；仅带 `npc.work_mode` 的普通用户不会被标记为 NPC。
-- CNB 私密仓库的 Issue 和 Pull Request 解析新增二次确认：通过网页 `__NEXT_DATA__` 的 `slugVisibility` 识别 Private/Internal（存在非空水印时同样按私密处理）。聊天中收到私密链接时先提示确认，仅发起者在 120 秒内回复「确认」后才发送解析结果，回复「取消」则放弃；聊天机器人解析工具同样先请求确认。WebUI 解析任务在返回结果前进入待确认状态，确认后才生成预览并加载媒体，取消则删除任务；公开仓库解析不受影响。
+- CNB 私有仓库的 Issue 和 Pull Request 解析新增二次确认：通过网页 `__NEXT_DATA__` 的 `slugVisibility` 识别 Private/Internal（存在非空水印时同样按私密处理）。聊天中收到私密链接时先提示确认，仅发起者在 120 秒内回复「确认」后才发送解析结果，回复「取消」则放弃；聊天机器人解析工具同样先请求确认。WebUI 解析任务在返回结果前进入待确认状态，确认后才生成预览并加载媒体，取消则删除任务；公开仓库解析不受影响。
 - 博客园支持关键词搜索公开文章，通过官方搜索页按整页返回标题、摘要、作者、发布时间、推荐数、评论数和浏览量；搜索页要求人机验证时可在平台配置填写含 `zzk-captcha` 的浏览器 Cookie，搜索仅发送该验证 Cookie。文章解析兼容 `/p/{id|slug}.html`、`/articles/{id}.html` 和 `/archive/yyyy/mm/dd/{id}.html` 链接。
 - B 站新增 Toy 互动作品链接解析，支持 `bilibili.com/toy/<slug>` 页面，读取标题、封面、作者、发布时间、游玩量和互动数据，并在正文附上作品游玩链接；封面与头像仅从白名单 B 站图片域名下载，且每次重定向均校验可信主机，公开页面和详情请求仅对瞬时网络、HTTP 与 API 错误按配置次数重试并退避。
 - 新增 Wallpaper（Steam 创意工坊 AppID `431960`）解析与搜索支持（默认关闭）。支持免登录按相关性搜索公开壁纸、详情预览、评论与 WebUI 评论翻页；可选开启本体下载并支持 Steam 扫码登录、纯 Python CM/CDN 下载（视频按需加载）与 Scene `.pkg`/`.tex` 解包。
