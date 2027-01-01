@@ -53,6 +53,7 @@ SEARCH_COMMANDS = {
     "虎扑搜索": "hupu",
     "贴吧搜索": "tieba",
     "CSDN搜索": "csdn",
+    "博客园搜索": "cnblogs",
     "豆瓣搜索": "douban",
     "Github搜索": "github",
     "Gitee搜索": "gitee",

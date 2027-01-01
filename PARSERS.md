@@ -291,9 +291,11 @@ WebUI 按页码续载公开一级评论。
 
 正文内嵌的 WebM 和 MP4 直链按原文顺序显示。支持博客园和 Gitee 的直链，下载时检查跳转目标并沿用插件的大小限制。
 
+支持 `博客园搜索 <关键词>` 搜索公开文章：优先通过博客园官方搜索页（实际请求 `zzkx.cnblogs.com/s/blogpost`）读取每页约 10 条的整页有效候选，提供标题、摘要、作者及主页、发布时间、推荐数、评论数和浏览量；链接规范为 `/p/`、`/articles/` 或 `/archive/` 文章地址并复用现有文章解析。官方搜索页使用 `curl_cffi` 按当前版本支持的 `BrowserType` 动态轮换浏览器 TLS 指纹重试，仅发送 `zzk-captcha` 验证 Cookie（不发送其他账号 Cookie）；若全部指纹仍返回人机验证页，会自动回退到 360 搜索的 `site:cnblogs.com` 站点索引读取公开文章，过滤为规范博客园文章链接（标题、摘要、作者和日期可用，推荐/评论/浏览计数为空）。两者仍要求验证时才提示人机验证，可在博客园平台配置中填写浏览器完成验证后的 `zzk-captcha`（可选填写对应的 `User-Agent`），选中候选后可预览文章。
+
 作者头像从公开文章列表的前三页按博客地址匹配。列表里有该作者的头像时，预览会显示头像。
 
-实现见 [cnblogs.py](core/parsers/cnblogs.py)。测试见 [解析](tests/parsers/test_cnblogs.py)。
+实现见 [cnblogs.py](core/parsers/cnblogs.py)。测试见 [解析与搜索](tests/parsers/test_cnblogs.py)。
 
 ## Linux DO
 
