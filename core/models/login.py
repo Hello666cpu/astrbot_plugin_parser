@@ -1,7 +1,8 @@
 """Define the events and credential exchanged during platform login."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 
 class LoginStatus(StrEnum):
@@ -26,6 +27,8 @@ class LoginEvent:
 
     status: LoginStatus
     qr_code: bytes | None = None
+    verification: Any | None = field(default=None, repr=False)
+    message: str | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
