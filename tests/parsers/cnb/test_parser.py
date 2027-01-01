@@ -1,4 +1,4 @@
-"""Exercise CNB Issue and Pull Request parsing."""
+"""Exercise CNB repository, Issue and Pull Request parsing."""
 
 import json
 
@@ -13,13 +13,35 @@ from data.plugins.astrbot_plugin_parser.core.models import (
     CommentThread,
     ImageContent,
     MarkdownContent,
+    TextContent,
 )
 from data.plugins.astrbot_plugin_parser.core.parsers import CNBParser
 from data.plugins.astrbot_plugin_parser.core.utils.markdown import render_markdown
 
+REPO_URL = "https://cnb.cool/bugcool/TLOC26/Rustlings"
 ISSUE_URL = "https://cnb.cool/cnb/feedback/-/issues/1"
 PULL_URL = "https://cnb.cool/v5.0/npc/-/pulls/86"
 API_ACCEPT = "application/vnd.cnb.web+json"
+
+
+def _repo_payload(**overrides):
+    payload = {
+        "id": "123",
+        "name": "Rustlings",
+        "visibility_level": "Public",
+        "created_at": "2026-01-01T08:00:00Z",
+        "updated_at": "2026-01-02T09:00:00Z",
+        "last_updated_at": "2026-01-02T10:00:00Z",
+        "description": "导学阶段 Rust 语言基础实验仓库",
+        "license": "MIT",
+        "star_count": 2,
+        "fork_count": 3,
+        "path": "bugcool/TLOC26/Rustlings",
+        "languages": {"language": "Rust", "color": "#dea584"},
+        "topics": "",
+    }
+    payload.update(overrides)
+    return payload
 
 
 def _issue_payload(**overrides):
@@ -121,13 +143,186 @@ def test_cnb_matches_issue_and_pull_request_links():
     for url in (
         "https://cnb.cool/cnb/feedback/-/issues/0",
         "https://cnb.cool/cnb/feedback/-/issues/abc",
-        "https://cnb.cool/cnb/feedback/pulls/86",
         "https://cnb.cool/cnb/feedback/-/pulls/86/unknown",
         "https://evilcnb.cool/cnb/feedback/-/issues/1",
         "See https://cnb.cool/cnb/feedback/-/issues/1",
     ):
         with pytest.raises(ParseException):
             CNBParser.search_url(url)
+
+
+def test_cnb_matches_repository_links():
+    for url, repo in (
+        (REPO_URL, "bugcool/TLOC26/Rustlings"),
+        ("http://cnb.cool/team/repo/", "team/repo"),
+        ("https://cnb.cool/org/sub/repo?tab=readme#top", "org/sub/repo"),
+    ):
+        keyword, match = CNBParser.search_url(url)
+        assert keyword == "cnb.cool/"
+        assert match["repo"] == repo
+        assert match.groupdict().get("kind") is None
+
+    for url in (
+        "https://cnb.cool/",
+        "https://cnb.cool/onlyone",
+        "https://cnb.cool/search?key=test",
+        "https://evilcnb.cool/team/repo",
+        "See https://cnb.cool/team/repo",
+    ):
+        with pytest.raises(ParseException):
+            CNBParser.search_url(url)
+
+
+@pytest.mark.asyncio
+async def test_cnb_repository_parses_metadata_without_cookie(
+    make_parser, http, body_response
+):
+    parser = make_parser(CNBParser)
+    http.get.side_effect = [body_response(json.dumps(_repo_payload()))]
+
+    post = await parser.parse(*parser.search_url(f" {REPO_URL}?tab=readme#top "))
+
+    assert post.platform.name == "cnb"
+    assert post.url == REPO_URL
+    assert post.source_id == "bugcool/TLOC26/Rustlings"
+    assert post.title == "bugcool/TLOC26/Rustlings"
+    assert post.author is not None
+    assert post.author.name == "bugcool"
+    assert post.author.source_id == "bugcool"
+    assert post.author.profile_url == "https://cnb.cool/bugcool"
+    assert post.author.avatar is None
+    assert len(post.contents) == 1
+    assert isinstance(post.contents[0], TextContent)
+    assert post.contents[0].text == "导学阶段 Rust 语言基础实验仓库"
+    assert post.timestamp == 1767254400
+    assert post.updated_at == 1767344400
+    assert post.favorite_count == 2
+    assert post.extra == {"info": "Rust · MIT · Fork 3"}
+    assert post.watermark == ""
+    assert post.is_private is False
+    assert post.repo_visibility == "public"
+
+    call = http.get.call_args_list[0]
+    assert call.args[0] == REPO_URL
+    assert call.kwargs["headers"]["Accept"] == API_ACCEPT
+    assert "Cookie" not in call.kwargs["headers"]
+    assert call.kwargs["allow_redirects"] is False
+
+
+@pytest.mark.asyncio
+async def test_cnb_repository_with_cookie_checks_visibility_and_watermark(
+    make_parser, http, body_response
+):
+    parser = make_parser(CNBParser, cookies="cnb_session=session-secret")
+    page_html = (
+        '<script id="__NEXT_DATA__" type="application/json">'
+        '{"props":{"pageProps":{"layout":{"body":{"waterMark":""}},'
+        '"initialState":{"global":{"authInfo":{"slugVisibility":"Private",'
+        '"userName":"cnb.dclNHVEUAGA"}}}}}}</script>'
+    )
+    http.get.side_effect = [
+        body_response(page_html),
+        body_response(json.dumps(_repo_payload(visibility_level="Private"))),
+    ]
+
+    post = await parser.parse(*parser.search_url(REPO_URL))
+
+    assert post.url == REPO_URL
+    assert post.watermark == "cnb.dclNHVEUAGA"
+    assert post.is_private is True
+    assert post.repo_visibility == "private"
+    assert http.get.call_count == 2
+    page_call, detail_call = http.get.call_args_list
+    assert page_call.args[0] == REPO_URL
+    assert page_call.kwargs["headers"]["Accept"] == "text/html,application/xhtml+xml"
+    assert detail_call.args[0] == REPO_URL
+    assert detail_call.kwargs["headers"]["Accept"] == API_ACCEPT
+    for call in http.get.call_args_list:
+        assert call.kwargs["headers"]["Cookie"] == "cnb_session=session-secret"
+
+
+@pytest.mark.asyncio
+async def test_cnb_repository_public_page_without_watermark_stays_plain(
+    make_parser, http, body_response
+):
+    parser = make_parser(CNBParser, cookies="cnb_session=session-secret")
+    page_html = (
+        '<script id="__NEXT_DATA__" type="application/json">'
+        '{"props":{"pageProps":{"layout":{"body":{"waterMark":""}},'
+        '"initialState":{"global":{"authInfo":{"slugVisibility":"Public",'
+        '"userName":"cnb.public"}}}}}}</script>'
+    )
+    http.get.side_effect = [
+        body_response(page_html),
+        body_response(json.dumps(_repo_payload())),
+    ]
+
+    post = await parser.parse(*parser.search_url(REPO_URL))
+
+    assert post.watermark == ""
+    assert post.is_private is False
+    assert post.repo_visibility == "public"
+
+
+@pytest.mark.asyncio
+async def test_cnb_repository_secret_visibility_is_rejected(
+    make_parser, http, body_response
+):
+    parser = make_parser(CNBParser, cookies="cnb_session=session-secret")
+    page_html = (
+        '<script id="__NEXT_DATA__" type="application/json">'
+        '{"props":{"pageProps":{"layout":{"body":'
+        '{"waterMark":"cnb.dclNHVEUAGA"}},'
+        '"initialState":{"global":{"authInfo":{"slugVisibility":"Secret",'
+        '"userName":"cnb.dclNHVEUAGA"}}}}}}</script>'
+    )
+    http.get.side_effect = [body_response(page_html)]
+
+    with pytest.raises(SecretRepositoryError, match="密钥仓库不允许解析"):
+        await parser.parse(*parser.search_url(REPO_URL))
+
+    assert http.get.call_count == 1
+
+    anonymous = make_parser(CNBParser)
+    http.get.side_effect = [
+        body_response(json.dumps(_repo_payload(visibility_level="Secret")))
+    ]
+    with pytest.raises(SecretRepositoryError, match="密钥仓库不允许解析"):
+        await anonymous.parse(*anonymous.search_url(REPO_URL))
+
+
+@pytest.mark.asyncio
+async def test_cnb_repository_rejects_unknown_visibility_or_invalid_path(
+    make_parser, http, body_response
+):
+    parser = make_parser(CNBParser)
+    for payload in (
+        _repo_payload(visibility_level="Mystery"),
+        _repo_payload(visibility_level="Private"),
+        _repo_payload(visibility_level=None),
+        _repo_payload(path="../etc"),
+        _repo_payload(path="single-segment"),
+    ):
+        http.get.side_effect = [body_response(json.dumps(payload))]
+        with pytest.raises(ContentUnavailableError):
+            await parser.parse(*parser.search_url(REPO_URL))
+
+    http.get.side_effect = [body_response(json.dumps("not a dict"))]
+    with pytest.raises(ParseException):
+        await parser.parse(*parser.search_url(REPO_URL))
+
+    parser = make_parser(CNBParser, cookies="cnb_session=session-secret")
+    page_html = (
+        '<script id="__NEXT_DATA__" type="application/json">'
+        '{"props":{"pageProps":{"layout":{"body":{"waterMark":""}},'
+        '"initialState":{"global":{"authInfo":{"slugVisibility":"Mystery",'
+        '"userName":"cnb.dclNHVEUAGA"}}}}}}</script>'
+    )
+    calls_before = http.get.call_count
+    http.get.side_effect = [body_response(page_html)]
+    with pytest.raises(ContentUnavailableError, match="无法确认 CNB 仓库可见性"):
+        await parser.parse(*parser.search_url(REPO_URL))
+    assert http.get.call_count == calls_before + 1
 
 
 @pytest.mark.asyncio

@@ -13,6 +13,21 @@ from data.plugins.astrbot_plugin_parser.core.parsers import CNBParser
 SEARCH_URL = "https://cnb.cool/search"
 
 
+def _repo_row(**overrides):
+    row = {
+        "path": "bugcool/TLOC26/Rustlings",
+        "description": "导学阶段 <em>Rust</em> &amp; 实验仓库",
+        "visibility_level": "Public",
+        "language": {"language": "Rust", "color": "#dea584"},
+        "fork_count": 3,
+        "star_count": 2,
+        "topics": None,
+        "flags": "Unknown",
+    }
+    row.update(overrides)
+    return row
+
+
 def _issue_row(**overrides):
     row = {
         "number": 42,
@@ -54,6 +69,7 @@ async def test_cnb_search_maps_public_results_and_omits_cookies(
 ):
     parser = make_parser(CNBParser, cookies="cnb_session=session-secret")
     http.get.side_effect = [
+        body_response(json.dumps({"results": [_repo_row()]})),
         body_response(json.dumps({"results": [_issue_row()]})),
         body_response(json.dumps({"results": [_pull_row()]})),
     ]
@@ -62,11 +78,24 @@ async def test_cnb_search_maps_public_results_and_omits_cookies(
     posts = await parser.search("  query & bug ", page=2, count=5)
 
     assert [post.url for post in posts] == [
+        "https://cnb.cool/bugcool/TLOC26/Rustlings",
         "https://cnb.cool/team/repo/-/issues/42",
         "https://cnb.cool/v5.0/npc/-/pulls/86",
     ]
-    issue, pull = posts
-    assert issue.platform.name == "cnb"
+    repo, issue, pull = posts
+    assert repo.platform.name == "cnb"
+    assert repo.source_id == "bugcool/TLOC26/Rustlings"
+    assert repo.title == "bugcool/TLOC26/Rustlings"
+    assert repo.summary == "导学阶段 Rust & 实验仓库"
+    assert repo.author is not None
+    assert repo.author.name == "bugcool"
+    assert repo.author.source_id == "bugcool"
+    assert repo.author.profile_url == "https://cnb.cool/bugcool"
+    assert repo.author.avatar is None
+    assert repo.favorite_count == 2
+    assert repo.contents is None
+    assert repo.repo_visibility == "public"
+    assert repo.is_private is False
     assert issue.source_id == "team/repo#issue:42"
     assert issue.title == "修复 搜索 & 过滤"
     assert issue.summary == "找出 BUG & 边界问题"
@@ -90,17 +119,20 @@ async def test_cnb_search_maps_public_results_and_omits_cookies(
     assert [call.args[0] for call in http.get.call_args_list] == [
         SEARCH_URL,
         SEARCH_URL,
+        SEARCH_URL,
     ]
     expected_params = {
         "key": "query & bug",
         "page": 2,
-        "page_size": 3,
+        "page_size": 2,
         "order_by": "",
         "scope": "public",
         "desc": "true",
     }
     for call, type_value in zip(
-        http.get.call_args_list, ("issue", "pull_request"), strict=True
+        http.get.call_args_list,
+        ("repo", "issue", "pull_request"),
+        strict=True,
     ):
         assert call.kwargs["params"] == {**expected_params, "type": type_value}
         assert call.kwargs["headers"]["Accept"] == "application/json"
@@ -116,6 +148,22 @@ async def test_cnb_search_filters_non_public_and_malformed_rows(
     parser = make_parser(CNBParser)
     duplicate = _issue_row()
     http.get.side_effect = [
+        body_response(
+            json.dumps(
+                {
+                    "results": [
+                        _repo_row(visibility_level="Private"),
+                        _repo_row(visibility_level="Secret"),
+                        _repo_row(visibility_level=None),
+                        _repo_row(path="../etc"),
+                        _repo_row(path="single-segment"),
+                        "not a row",
+                        _repo_row(),
+                        _repo_row(),
+                    ]
+                }
+            )
+        ),
         body_response(
             json.dumps(
                 {
@@ -139,35 +187,48 @@ async def test_cnb_search_filters_non_public_and_malformed_rows(
 
     posts = await parser.search("query", page=0, count=10)
 
-    assert [post.source_id for post in posts] == ["team/repo#issue:42"]
+    assert [post.source_id for post in posts] == [
+        "bugcool/TLOC26/Rustlings",
+        "team/repo#issue:42",
+    ]
     assert posts[0].is_private is False
     assert posts[0].repo_visibility == "public"
+    assert posts[1].is_private is False
+    assert posts[1].repo_visibility == "public"
     for call in http.get.call_args_list:
         assert call.kwargs["params"]["page"] == 1
-        assert call.kwargs["params"]["page_size"] == 5
+        assert call.kwargs["params"]["page_size"] == 4
 
 
 @pytest.mark.asyncio
-async def test_cnb_search_returns_one_type_when_other_fails(
+async def test_cnb_search_returns_remaining_types_when_one_fails(
     make_parser, http, body_response, response
 ):
     parser = make_parser(CNBParser)
     http.get.side_effect = [
         response(status=500),
+        body_response(json.dumps({"results": [_issue_row()]})),
         body_response(json.dumps({"results": [_pull_row()]})),
     ]
 
     posts = await parser.search("query")
 
-    assert [post.source_id for post in posts] == ["v5.0/npc#pull:86"]
+    assert [post.source_id for post in posts] == [
+        "team/repo#issue:42",
+        "v5.0/npc#pull:86",
+    ]
 
 
 @pytest.mark.asyncio
-async def test_cnb_search_raises_first_error_when_both_types_fail(
+async def test_cnb_search_raises_first_error_when_all_types_fail(
     make_parser, http, response
 ):
     parser = make_parser(CNBParser)
-    http.get.side_effect = [response(status=500), response(status=403)]
+    http.get.side_effect = [
+        response(status=500),
+        response(status=403),
+        response(status=403),
+    ]
 
     with pytest.raises(ParseException, match="CNB 搜索 请求失败（HTTP 500）"):
         await parser.search("query")
@@ -179,12 +240,14 @@ async def test_cnb_search_rejects_invalid_payloads(make_parser, http, body_respo
     http.get.side_effect = [
         body_response("not-json"),
         body_response(json.dumps({"results": "invalid"})),
+        body_response(json.dumps({})),
     ]
 
     with pytest.raises(ParseException, match="CNB 搜索返回了无效结果"):
         await parser.search("query")
 
     http.get.side_effect = [
+        body_response(json.dumps({})),
         body_response(json.dumps({})),
         body_response(json.dumps({})),
     ]
@@ -202,12 +265,13 @@ async def test_cnb_search_skips_empty_input_and_caps_page_size(
     http.get.side_effect = [
         body_response(json.dumps({"results": []})),
         body_response(json.dumps({"results": []})),
+        body_response(json.dumps({"results": []})),
     ]
 
     assert await parser.search("query", page=1, count=200) == []
     assert [
         call.kwargs["params"]["page_size"] for call in http.get.call_args_list
-    ] == [50, 50]
+    ] == [50, 50, 50]
 
 
 @pytest.mark.asyncio
@@ -215,7 +279,11 @@ async def test_cnb_search_turns_403_into_content_unavailable(
     make_parser, http, response
 ):
     parser = make_parser(CNBParser)
-    http.get.side_effect = [response(status=403), response(status=403)]
+    http.get.side_effect = [
+        response(status=403),
+        response(status=403),
+        response(status=403),
+    ]
 
     with pytest.raises(ContentUnavailableError, match="CNB 搜索 不存在或无法公开访问"):
         await parser.search("query")

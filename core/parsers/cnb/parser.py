@@ -78,6 +78,11 @@ class CNBParser(BaseParser):
     platform: ClassVar[Platform] = Platform("cnb", "CNB")
     _REPO_SEGMENT = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}"
     _REPO_PATTERN = rf"(?:{_REPO_SEGMENT}/){{1,19}}{_REPO_SEGMENT}"
+    REPOSITORY_PATTERN = (
+        r"\A\s*(?<![\w.@/-])https?://cnb\.cool/"
+        rf"(?P<repo>{_REPO_PATTERN})"
+        r"/?(?:[?#][^\s<>]*)?\s*\Z"
+    )
     ITEM_PATTERN = (
         r"\A\s*(?<![\w.@/-])https?://cnb\.cool/"
         rf"(?P<repo>{_REPO_PATTERN})/-/(?P<kind>issues|pulls)/"
@@ -101,15 +106,16 @@ class CNBParser(BaseParser):
     async def search(
         self, keyword: str, *, page: int = 1, count: int = 10
     ) -> list[Post]:
-        """Search public CNB Issues and Pull Requests.
+        """Search public CNB repositories, Issues and Pull Requests.
 
         Args:
             keyword: Search terms.
             page: One-based result page.
-            count: Requested batch size, split between Issues and Pull Requests.
+            count: Requested batch size, split across result types.
 
         Returns:
-            Public Issue and Pull Request candidates in alternating order.
+            Public repository, Issue and Pull Request candidates in alternating
+            order.
 
         Raises:
             ContentUnavailableError: CNB rejects the search request as unavailable.
@@ -119,10 +125,11 @@ class CNBParser(BaseParser):
         if not keyword or count < 1:
             return []
         page = max(1, page)
-        size = min((count + 1) // 2, _SEARCH_PAGE_SIZE_CAP)
+        size = min((count + 2) // 3, _SEARCH_PAGE_SIZE_CAP)
         batches: list[list[Post]] = []
         failures: list[Exception] = []
         for resource, type_value in (
+            ("repo", "repo"),
             ("issues", "issue"),
             ("pulls", "pull_request"),
         ):
@@ -174,16 +181,69 @@ class CNBParser(BaseParser):
             return []
         if not isinstance(rows, list):
             raise ParseException("CNB 搜索返回了无效结果")
-        kind = "issue" if resource == "issues" else "pull"
+        kind = {
+            "repo": "repo",
+            "issues": "issue",
+            "pulls": "pull",
+        }[resource]
         results: list[Post] = []
         seen: set[str] = set()
         for row in rows:
-            post = self._search_post(row, resource, kind)
+            post = (
+                self._search_repo(row)
+                if kind == "repo"
+                else self._search_post(row, resource, kind)
+            )
             if post is None or post.source_id is None or post.source_id in seen:
                 continue
             seen.add(post.source_id)
             results.append(post)
         return results
+
+    def _search_repo(self, row: object) -> Post | None:
+        if not isinstance(row, dict):
+            return None
+        visibility = row.get("visibility_level")
+        if (
+            not isinstance(visibility, str)
+            or visibility.strip().casefold() != "public"
+        ):
+            return None
+        path = row.get("path")
+        if not isinstance(path, str) or re.fullmatch(self._REPO_PATTERN, path) is None:
+            return None
+        url = f"{_ORIGIN}/{path}"
+        if not is_trusted_https_url(url, ("cnb.cool",)):
+            return None
+        summary = _clean_search_text(row.get("description"))
+        if len(summary) > _SEARCH_SUMMARY_LENGTH:
+            summary = summary[:_SEARCH_SUMMARY_LENGTH].rstrip() + "…"
+        return Post(
+            platform=self.platform,
+            contents=None,
+            source_id=path,
+            url=url,
+            title=path,
+            summary=summary,
+            author=self._repo_author(path.split("/", 1)[0]),
+            favorite_count=parse_count(row.get("star_count")),
+            repo_visibility="public",
+        )
+
+    @staticmethod
+    def _repo_author(owner: str) -> Author | None:
+        owner = owner.strip()
+        if not owner:
+            return None
+        encoded = quote(owner, safe="")
+        profile_url = f"{_ORIGIN}/{encoded}"
+        return Author(
+            owner,
+            source_id=owner,
+            profile_url=profile_url
+            if is_trusted_https_url(profile_url, ("cnb.cool",))
+            else None,
+        )
 
     def _search_post(self, row: object, resource: str, kind: str) -> Post | None:
         if not isinstance(row, dict):
@@ -239,21 +299,24 @@ class CNBParser(BaseParser):
             summary = summary[:_SEARCH_SUMMARY_LENGTH].rstrip() + "…"
         return summary
 
+    @handle("cnb.cool/", REPOSITORY_PATTERN)
     @handle("cnb.cool/", ITEM_PATTERN)
     async def _parse_link(self, searched: Match[str]) -> Post:
-        """Parse a CNB Issue or Pull Request link.
+        """Parse a CNB repository, Issue or Pull Request link.
 
         Args:
-            searched: URL match containing the repository path, resource kind
-                and item number.
+            searched: URL match containing the repository path and optionally
+                the resource kind and item number.
 
         Returns:
-            The parsed Issue or Pull Request.
+            The parsed repository, Issue or Pull Request.
 
         Raises:
-            ContentUnavailableError: The item does not exist or is not visible.
+            ContentUnavailableError: The resource does not exist or is not visible.
             ParseException: CNB returns invalid data or the request fails.
         """
+        if searched.groupdict().get("kind") is None:
+            return await self._parse_repository(searched["repo"])
         repo = searched["repo"]
         resource = searched["kind"]
         number = searched["number"]
@@ -341,6 +404,88 @@ class CNBParser(BaseParser):
             comment_count=comment_count,
             comments=comments,
             comment_thread=thread,
+            watermark=watermark,
+            is_private=is_private,
+            repo_visibility=repo_visibility,
+            extra=extra,
+        )
+
+    async def _parse_repository(self, repo: str) -> Post:
+        url = f"{_ORIGIN}/{repo}"
+        has_cookie = bool(self.cookies.get_cookie_header_for_url(url))
+        watermark = ""
+        is_private = False
+        repo_visibility = "public"
+        if has_cookie:
+            watermark, is_private, repo_visibility = await self._fetch_page_info(
+                url, include_watermark=True
+            )
+            if repo_visibility == "secret":
+                raise SecretRepositoryError("密钥仓库不允许解析")
+            if repo_visibility not in ("public", "private", "internal"):
+                raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
+
+        payload = await self._request_json(url, label="仓库")
+        if not isinstance(payload, dict):
+            raise ParseException("CNB 返回了无效的详情数据")
+        path = payload.get("path")
+        if not isinstance(path, str) or re.fullmatch(self._REPO_PATTERN, path) is None:
+            raise ContentUnavailableError("CNB 仓库不存在或无法公开访问")
+        raw_visibility = payload.get("visibility_level")
+        if has_cookie and raw_visibility in (None, ""):
+            visibility = repo_visibility
+        else:
+            visibility = (
+                raw_visibility.strip().casefold()
+                if isinstance(raw_visibility, str)
+                else ""
+            )
+            if visibility == "secret":
+                raise SecretRepositoryError("密钥仓库不允许解析")
+            if visibility not in ("public", "private", "internal"):
+                raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
+            if not has_cookie:
+                if visibility != "public":
+                    raise ContentUnavailableError(
+                        "无法确认 CNB 仓库可见性，已拒绝解析"
+                    )
+                repo_visibility = "public"
+                is_private = False
+            elif visibility != repo_visibility:
+                raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
+            else:
+                is_private = visibility != "public"
+        is_private = is_private or bool(watermark) or repo_visibility != "public"
+
+        canonical_url = f"{_ORIGIN}/{path}"
+        if not is_trusted_https_url(canonical_url, ("cnb.cool",)):
+            raise ContentUnavailableError("CNB 仓库不存在或无法公开访问")
+        description = payload.get("description")
+        description = description.strip() if isinstance(description, str) else ""
+        info_parts: list[str] = []
+        languages = payload.get("languages")
+        language = languages.get("language") if isinstance(languages, dict) else None
+        if isinstance(language, str) and language.strip():
+            info_parts.append(language.strip())
+        license_name = payload.get("license")
+        if isinstance(license_name, str) and license_name.strip():
+            info_parts.append(license_name.strip())
+        forks = parse_count(payload.get("fork_count"))
+        if forks is not None:
+            info_parts.append(f"Fork {forks}")
+        extra = {"info": " · ".join(info_parts)} if info_parts else {}
+        return Post(
+            platform=self.platform,
+            source_id=path,
+            url=canonical_url,
+            title=path,
+            author=self._repo_author(path.split("/", 1)[0]),
+            contents=[TextContent(description)],
+            timestamp=self._timestamp(payload.get("created_at")),
+            updated_at=self._timestamp(
+                payload.get("updated_at") or payload.get("last_updated_at")
+            ),
+            favorite_count=parse_count(payload.get("star_count")),
             watermark=watermark,
             is_private=is_private,
             repo_visibility=repo_visibility,
