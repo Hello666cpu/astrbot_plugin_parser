@@ -6,7 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
 from data.plugins.astrbot_plugin_parser.core.config import TranslateConfig
 from data.plugins.astrbot_plugin_parser.core.models import (
     Author,
@@ -18,7 +17,7 @@ from data.plugins.astrbot_plugin_parser.core.models import (
     TextContent,
     Translation,
 )
-from data.plugins.astrbot_plugin_parser.core.utils.translate import TranslationService
+from data.plugins.astrbot_plugin_parser.core.translate import TranslationService
 
 PLATFORM = Platform("x", "X")
 

@@ -241,12 +241,22 @@ class TranslateConfig(ConfigNode):
     max_input_chars: int
 
 
+class InterpretConfig(ConfigNode):
+    """Configure analysis of a single post with a chat provider."""
+
+    enable: bool
+    provider_id: str
+    system_prompt: str
+    timeout: int
+
+
 class PluginConfig(ConfigNode):
     rules: ParseRules
     collection: CollectionConfig
     send: SendConfig
     network: NetworkConfig
     translate: TranslateConfig
+    interpret: InterpretConfig
 
     parsers_template: list[dict[str, Any]]
 
