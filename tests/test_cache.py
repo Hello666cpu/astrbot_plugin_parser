@@ -41,6 +41,28 @@ COMMENT_KEY = CommentPageKey(
 )
 
 
+def test_last_sent_post_is_session_scoped_and_expires_from_delivery(monkeypatch):
+    now = 10.0
+    monkeypatch.setattr(cache_module, "monotonic", lambda: now)
+    cache = ParserCache()
+    old = Post(PLATFORM, title="Old")
+    newest = Post(PLATFORM, title="New")
+    other = Post(Platform("other", "Other"), title="Other chat")
+
+    cache.remember_sent_post("room", old, ttl=900)
+    cache.remember_sent_post("other-room", other, ttl=900)
+    now = 20.0
+    cache.remember_sent_post("room", newest, ttl=900)
+    assert cache.last_sent_post("room") is newest
+    assert cache.last_sent_post("other-room") is other
+
+    now = 910.0
+    assert cache.last_sent_post("other-room") is None
+    assert cache.last_sent_post("room") is newest
+    now = 920.0
+    assert cache.last_sent_post("room") is None
+
+
 @pytest.mark.asyncio
 async def test_cache_snapshots_isolate_post_and_comment_data(tmp_path):
     cache = ParserCache()
@@ -233,8 +255,14 @@ async def test_cache_close_cancels_outstanding_loads():
 
     pending = asyncio.create_task(cache.get_post(POST_KEY, load=load))
     await started.wait()
+    cache.remember_sent_post("room", Post(PLATFORM), ttl=900)
+    other = Post(Platform("other", "Other"))
+    cache.remember_sent_post("other-room", other, ttl=900)
     cache.invalidate_platform(PLATFORM.name)
+    assert cache.last_sent_post("room") is None
+    assert cache.last_sent_post("other-room") is other
     await cache.aclose()
+    assert cache.last_sent_post("other-room") is None
 
     with pytest.raises(asyncio.CancelledError):
         await pending

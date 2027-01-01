@@ -18,14 +18,17 @@ from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
 from astrbot.core.star.filter.command import GreedyStr
 
 from .core.config import PluginConfig
+from .core.interpret import InterpretError, InterpretService
 from .core.models import LoginStatus, Post
 from .core.parsers import QQChannelParser
 from .core.renderer import PostCardRenderer, SearchCandidateRenderer
 from .core.sender import MessageSender
 from .core.service import ParserService
+from .core.translate import TranslationService
 from .core.utils.arbiter import ArbiterContext, EmojiLikeArbiter
 from .core.utils.selection import SearchSelection, SearchSelectionManager
 from .core.utils.share import (
+    URL_RE,
     QQShareCard,
     extract_json_url,
     extract_qq_card_url,
@@ -80,14 +83,24 @@ class ParserPlugin(Star):
         super().__init__(context)
         self.cfg = PluginConfig(config, context=context)
         self.service = ParserService(self.cfg)
+        self.translator = TranslationService(self.cfg)
+        self.interpret_service = InterpretService(self.cfg, self.service.load_media)
         self.card_renderer = PostCardRenderer(self.cfg, self.service)
-        self.sender = MessageSender(self.cfg, self.service, self.card_renderer)
+        self.sender = MessageSender(
+            self.cfg, self.service, self.card_renderer, translator=self.translator
+        )
         self.search_renderer = SearchCandidateRenderer(self.cfg)
         self.search_selections = SearchSelectionManager(
             self.sender.recall_search_candidates
         )
         self.arbiter = EmojiLikeArbiter()
-        self.web_controller = WebController(context, self.cfg, self.service)
+        self.web_controller = WebController(
+            context,
+            self.cfg,
+            self.service,
+            translator=self.translator,
+            interpret_service=self.interpret_service,
+        )
 
     async def initialize(self) -> None:
         """Start the parser service when AstrBot loads the plugin."""
@@ -101,9 +114,14 @@ class ParserPlugin(Star):
             registry.provide((MediaParser, MediaParserImpl(self.service)))
 
     async def terminate(self) -> None:
-        """Stop the parser service when AstrBot unloads the plugin."""
-        await self.web_controller.close()
-        await self.service.terminate()
+        """Close the plugin's WebUI, translation, and parser resources."""
+        try:
+            await self.web_controller.close()
+        finally:
+            try:
+                await self.translator.aclose()
+            finally:
+                await self.service.terminate()
 
     async def _compete(self, event: AiocqhttpMessageEvent) -> bool:
         """Run OneBot arbitration for a message with a supported link"""
@@ -278,7 +296,7 @@ class ParserPlugin(Star):
     ) -> bool:
         try:
             post = await self.service.parse_search_result(candidate)
-            return not selection.replaced and await self.sender.send_post(event, post)
+            return not selection.replaced and await self._send_parsed_post(event, post)
         except Exception as exc:
             logger.warning("Failed to deliver selected search item: %s", exc)
             if not selection.replaced:
@@ -286,6 +304,12 @@ class ParserPlugin(Star):
                     event.plain_result("The selected media could not be parsed.")
                 )
             return False
+
+    async def _send_parsed_post(self, event: AstrMessageEvent, post: Post) -> bool:
+        if not await self.sender.send_post(event, post):
+            return False
+        self.service.remember_sent_post(event.unified_msg_origin, post)
+        return True
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("扫码登录")
@@ -457,8 +481,59 @@ class ParserPlugin(Star):
             before_parse=before_parse,
             preferred=preferred,
             fallback=fallback,
-            send_post=partial(self.sender.send_post, event),
+            send_post=partial(self._send_parsed_post, event),
         )
+
+    @staticmethod
+    def _first_post_link(text: str) -> str:
+        delimited = re.sub(r"[，。！？、；]", " ", text)
+        match = URL_RE.search(delimited)
+        return match[0].rstrip(".)]】,") if match else ""
+
+    async def _interpret_last_sent(self, session_id: str, question: str) -> str:
+        if not self.interpret_service.enabled:
+            raise InterpretError("interpretationDisabled")
+        post = self.service.last_sent_post(session_id)
+        if post is None:
+            raise InterpretError("interpretationTargetRequired")
+        return await self.interpret_service.answer(
+            post, question, session_id=session_id
+        )
+
+    @filter.command("AI解读", alias={"ai解读"})
+    async def interpret_post(self, event: AstrMessageEvent, arguments: GreedyStr):
+        """AI解读 <链接>， 默认最近一条"""
+        try:
+            session_id = event.unified_msg_origin
+            url = self._first_post_link(arguments)
+            question = (arguments.replace(url, "", 1) if url else arguments).strip()
+            reply = None
+            if not url:
+                reply = next(
+                    (seg for seg in event.get_messages() if isinstance(seg, Reply)),
+                    None,
+                )
+                if reply is not None:
+                    quoted = [reply.message_str, reply.text]
+                    quoted.extend(
+                        seg.text for seg in reply.chain or () if isinstance(seg, Plain)
+                    )
+                    url = self._first_post_link(
+                        "\n".join(part for part in quoted if part)
+                    )
+            if url or reply is not None:
+                answer = await self.interpret_service.answer_url(
+                    url,
+                    question,
+                    parse_url=self.service.parse_url,
+                    session_id=session_id,
+                )
+            else:
+                answer = await self._interpret_last_sent(session_id, question)
+        except InterpretError as exc:
+            answer = str(exc)
+        yield event.plain_result(answer)
+        event.stop_event()
 
     async def _parse_share_card(self, card: QQShareCard, target: str) -> Post | None:
         """Resolve a title-only QQ share card using an exact title match."""
@@ -597,10 +672,34 @@ class ParserPlugin(Star):
         """
         try:
             post = await self.service.parse_url(url)
-            sent = await self.sender.send_post(event, post)
+            sent = await self._send_parsed_post(event, post)
             if not sent:
                 return "Media parsing completed, but sending failed."
             return "Media parsed and sent successfully."
         except Exception as exc:
             logger.error("[LLM Tool] Failed to parse URL %s: %s", url, exc)
             return f"Failed to parse media URL: {exc}"
+
+    @filter.llm_tool(name="interpret_post")
+    async def llm_interpret_post(
+        self, event: AstrMessageEvent, url: str = "", question: str = ""
+    ) -> str:
+        """Interpret a linked post or the latest parsed post sent to this chat.
+
+        Args:
+            url(string): Optional post URL. Omit it to use the most recent parsed
+                post sent to this chat within the last 15 minutes.
+            question(string): Optional question about the linked post.
+        """
+        try:
+            session_id = event.unified_msg_origin
+            if not url.strip():
+                return await self._interpret_last_sent(session_id, question)
+            return await self.interpret_service.answer_url(
+                url,
+                question,
+                parse_url=self.service.parse_url,
+                session_id=session_id,
+            )
+        except InterpretError as exc:
+            return str(exc)
