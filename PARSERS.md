@@ -287,6 +287,16 @@ WebUI 按页码续载公开一级评论。
 
 实现见 [csdn/](core/parsers/csdn/)。测试见 [解析与搜索](tests/parsers/test_csdn.py)、[扫码登录](tests/parsers/csdn/test_login.py) 和 [代码块与表格在线用例](tests/parsers/cases.toml)。
 
+## CNB
+
+当前仅提供 CNB（cnb.cool）网页版微信扫码登录与 Cookie 校验，尚未适配仓库、Issue、Pull Request 等内容解析。
+
+扫码登录先以 `Accept: application/json` 请求 `GET /login/state`，读取返回的 `state` 和 `uuid`；该响应同时下发 `__Host-cnb_login_bind` 绑定 Cookie（默认 `Max-Age=600`），后续轮询必须携带。二维码内容由客户端本地生成，固定为 `https://cnb.cool/login/wx/jump?ticket={state}`。轮询请求 `GET /login/state/{state}?uuid={uuid}`，返回 `nickName` 或 `avatar` 时显示已扫码，`confirmed` 为真时保存响应下发的新会话 Cookie，`isExpired` 为真或 HTTP 400 且 `errcode=3`（`state is invalid`）时结束为已过期。登录态通过 `GET /user` 校验并读取 `username`、`nickname`。
+
+`GET /login/state` 和 `/user` 必须发送精确的 `Accept: application/json`；附带 `text/plain` 或 `*/*` 会被 CNB 返回 HTML 登录页。登录成功后保存 Cookie 请求头，并保留 `csrftoken` 供后续需要 CSRF 校验的网页接口使用。
+
+实现见 [cnb/](core/parsers/cnb/)。测试见 [扫码登录](tests/parsers/cnb/test_login.py)。
+
 ## 博客园
 
 公开博客文章。正文保留标题层级、段落内的粗体和 HTTP(S) 链接。WebUI 和聊天信息卡保留代码的缩进和换行，并显示行内公式和独立公式的 LaTeX 源码。长文达到阈值时发送 Markdown 文件。

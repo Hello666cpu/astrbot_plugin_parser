@@ -321,12 +321,17 @@ export function setupPlatformManagement(onPlatformsChanged) {
 
   function updateLogin() {
     byId("login-title").textContent = `${loginPlatform.display_name} · ${t("login")}`;
-    const statusKey = (loginStatus === "qr_ready" || loginStatus === "scanned") && loginMode
+    const fallbackKey = `loginStates.${loginStatus}`;
+    const scanStatus = loginStatus === "qr_ready" || loginStatus === "scanned";
+    const platformKey = scanStatus && loginPlatform
+      ? `loginStates.${loginStatus}_${loginPlatform.name}`
+      : "";
+    const modeKey = scanStatus && loginMode
       ? `loginStates.${loginStatus}_${loginMode}`
       : "";
-    loginMessage.textContent = loginMessageText || (statusKey
-      ? t(statusKey, t(`loginStates.${loginStatus}`))
-      : t(`loginStates.${loginStatus}`));
+    const platformText = platformKey ? t(platformKey, t(fallbackKey)) : t(fallbackKey);
+    const statusText = modeKey ? t(modeKey, platformText) : platformText;
+    loginMessage.textContent = loginMessageText || statusText;
     loginMessage.dataset.state = loginStatus;
     const active = activeLoginStatuses.includes(loginStatus);
     const verifying = loginStatus === "verification_required"
