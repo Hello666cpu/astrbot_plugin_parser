@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import tomllib
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Hashable, Iterable
 from contextlib import aclosing
@@ -14,7 +15,6 @@ from pathlib import Path
 from time import monotonic, time
 from uuid import uuid4
 
-import tomllib
 from astrbot.api import logger
 from astrbot.api.star import Context
 from astrbot.api.web import (
@@ -37,6 +37,7 @@ from .exception import (
     UnsupportedLinkError,
     VerificationRequiredError,
 )
+from .interpret import InterpretError, InterpretService
 from .models import (
     AudioContent,
     Comment,
@@ -290,6 +291,7 @@ class ParseJob:
     owner: str | None
     status: str = "parsing"
     result: dict | None = None
+    post: Post | None = None
     error: str | None = None
     items: list[WebItem] = field(default_factory=list)
     assets: dict[MediaSource, WebAsset] = field(default_factory=dict)
@@ -297,6 +299,7 @@ class ParseJob:
     sticker_indexes: dict[MediaSource, int] = field(default_factory=dict)
     comment_cursors: dict[str, CommentFeed] = field(default_factory=dict)
     comment_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    interpret_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     translation_sources: dict[str, _TranslationSource] = field(default_factory=dict)
     task: asyncio.Task[None] | None = None
     expires: float = 0
@@ -354,10 +357,12 @@ class WebController:
         service: ParserService,
         *,
         translator: TranslationService | None = None,
+        interpret_service: InterpretService | None = None,
     ):
         self.config = config
         self.service = service
         self.translator = translator
+        self.interpret_service = interpret_service
         self.jobs: dict[str, ParseJob] = {}
         self._login_verifications: dict[str, object] = {}
         self._search_candidates: OrderedDict[str, SearchEntry] = OrderedDict()
@@ -381,6 +386,7 @@ class WebController:
             ("/result", self.result, ["GET"], "Read a parse result"),
             ("/comments", self.comments, ["GET"], "Load a comment page"),
             ("/translate", self.translate, ["POST"], "Translate parsed text"),
+            ("/interpret", self.interpret, ["POST"], "Interpret the selected post"),
             ("/media/download", self.download, ["GET"], "Download parsed media"),
             ("/login", self.login, ["GET"], "Stream platform login status"),
             ("/login/check", self.check_login, ["POST"], "Check platform credentials"),
@@ -721,8 +727,8 @@ class WebController:
                 groups.append({**asdict(platform), "samples": samples})
         return json_response(groups)
 
-    def _current_job(self) -> ParseJob | None:
-        job = self.jobs.get(request.query.get("id", ""))
+    def _current_job(self, job_id: str | None = None) -> ParseJob | None:
+        job = self.jobs.get(request.query.get("id", "") if job_id is None else job_id)
         if (
             job
             and job.owner == request.username
@@ -743,6 +749,9 @@ class WebController:
                 "media": [item.to_payload() for item in job.items],
                 "translation_on_demand": self.translator is not None
                 and bool(self.config.translate.enable),
+                "interpretation_on_demand": job.post is not None
+                and self.interpret_service is not None
+                and self.interpret_service.enabled,
             }
         )
 
@@ -887,6 +896,49 @@ class WebController:
             text, markdown, source_language, comment, post_body
         )
         return digest
+
+    async def interpret(self):
+        """Interpret the original post belonging to the caller's parse job."""
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("invalidInput", status_code=400)
+        job_id, question = payload.get("id"), payload.get("question", "")
+        if not isinstance(job_id, str) or not isinstance(question, str):
+            return error_response("invalidInput", status_code=400)
+        job = self._current_job(job_id)
+        if job is None or job.post is None:
+            return error_response("expiredResult", status_code=404)
+        interpret_service = self.interpret_service
+        if interpret_service is None:
+            return error_response("interpretationDisabled", status_code=403)
+        try:
+            if question := question.strip():
+                answer = await interpret_service.answer(job.post, question)
+            else:
+                async with job.interpret_lock:
+                    job.post = await interpret_service.summarize(job.post)
+                    answer = job.post.ai_summary or ""
+        except InterpretError as exc:
+            statuses = {
+                "interpretationDisabled": 403,
+                "interpretationTimeout": 504,
+                "interpretationNoProvider": 503,
+            }
+            return error_response(exc.code, status_code=statuses.get(exc.code, 502))
+        summary = job.post.ai_summary
+        answer_html = "".join(render_markdown(answer))
+        return json_response(
+            {
+                "answer": answer,
+                "answer_html": answer_html,
+                "ai_summary": summary,
+                "ai_summary_html": (
+                    answer_html
+                    if summary == answer
+                    else "".join(render_markdown(summary or ""))
+                ),
+            }
+        )
 
     async def translate(self):
         """Translate registered texts for the parse job owner on demand."""
@@ -1207,6 +1259,7 @@ class WebController:
                 else:
                     post = await self.service.parse_search_result(candidate)
                 job.result = serialize_preview(post)
+                job.post = post
                 if sources := tuple(job.assets):
                     job.status = "media"
                     await self._load_job_assets(

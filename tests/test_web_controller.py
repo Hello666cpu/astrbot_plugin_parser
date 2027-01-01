@@ -2,12 +2,17 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from PIL import Image
+from starlette.datastructures import Headers, QueryParams
+from starlette.responses import FileResponse, StreamingResponse
+
 from astrbot.api.star import Context
 from astrbot.api.web import PluginRequest, bind_request_context
 from astrbot.core.config.astrbot_config import AstrBotConfig
@@ -25,6 +30,7 @@ from data.plugins.astrbot_plugin_parser.core.exception import (
     UnsupportedLinkError,
     VerificationRequiredError,
 )
+from data.plugins.astrbot_plugin_parser.core.interpret import InterpretService
 from data.plugins.astrbot_plugin_parser.core.models import (
     Author,
     Comment,
@@ -55,9 +61,6 @@ from data.plugins.astrbot_plugin_parser.core.web_controller import (
     WebController,
 )
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
-from PIL import Image
-from starlette.datastructures import Headers, QueryParams
-from starlette.responses import FileResponse, StreamingResponse
 
 
 def bind_request(payload: object = None, *, query: str = "", username: str = "owner"):
@@ -88,7 +91,11 @@ def controller(make_parser_config) -> WebController:
     config._plugin_name = "astrbot_plugin_parser"
     parser = ParserService(config)
     return WebController(
-        Mock(spec=Context), config, parser, translator=TranslationService(config)
+        Mock(spec=Context),
+        config,
+        parser,
+        translator=TranslationService(config),
+        interpret_service=InterpretService(config, parser.load_media),
     )
 
 
@@ -938,6 +945,7 @@ async def test_parse_failure_reports_public_error(
         "error": message,
         "media": [],
         "translation_on_demand": False,
+        "interpretation_on_demand": False,
     }
 
 
@@ -1836,3 +1844,51 @@ async def test_web_registers_chinese_text_for_non_chinese_target(
     system_prompt = provider.calls[0]["system_prompt"]
     assert isinstance(system_prompt, str)
     assert "翻译为 en-GB，" in system_prompt
+
+
+@pytest.mark.asyncio
+async def test_web_interpretation_uses_only_the_owned_preview(controller, monkeypatch):
+    post = Post(Platform("bilibili", "B站"), contents=[TextContent("选中的帖子")])
+    controller.jobs["selected"] = ParseJob(owner="owner", post=post)
+    markdown_answer = "- **解读结果**\n- 细节\n\n<script>alert(1)</script>"
+    answer = AsyncMock(return_value=markdown_answer)
+    monkeypatch.setattr(controller.interpret_service, "answer", answer)
+    controller.config.interpret.enable = True
+
+    with bind_request({"id": "selected", "question": "总结"}, username="other"):
+        assert (await controller.interpret()).status_code == 404
+    answer.assert_not_awaited()
+
+    with bind_request(query="id=selected"):
+        response = await controller.result()
+    assert json.loads(bytes(response.body))["interpretation_on_demand"]
+    with bind_request(
+        {"id": "selected", "question": "总结", "url": "https://ignored.example"}
+    ):
+        response = await controller.interpret()
+    payload = json.loads(bytes(response.body))
+    assert payload["answer"] == markdown_answer and payload["ai_summary"] is None
+    assert "<ul>" in payload["answer_html"]
+    assert "<strong>解读结果</strong>" in payload["answer_html"]
+    assert "&lt;script&gt;" in payload["answer_html"]
+    assert "<script>" not in payload["answer_html"]
+    assert payload["ai_summary_html"] == ""
+    answer.assert_awaited_once_with(post, "总结")
+
+    summary = "## 整帖摘要"
+    summarize = AsyncMock(return_value=replace(post, ai_summary=summary))
+    monkeypatch.setattr(controller.interpret_service, "summarize", summarize)
+    with bind_request({"id": "selected"}):
+        response = await controller.interpret()
+    summarize.assert_awaited_once_with(post)
+    payload = json.loads(bytes(response.body))
+    assert payload["answer"] == payload["ai_summary"] == summary
+    assert payload["answer_html"] == payload["ai_summary_html"] == "<h2>整帖摘要</h2>\n"
+    with bind_request({"id": "selected", "question": "视频里展示了什么？"}):
+        response = await controller.interpret()
+    payload = json.loads(bytes(response.body))
+    assert payload["answer"] == markdown_answer and payload["ai_summary"] == summary
+    assert "<strong>解读结果</strong>" in payload["answer_html"]
+    assert payload["ai_summary_html"] == "<h2>整帖摘要</h2>\n"
+    answer.assert_awaited_with(controller.jobs["selected"].post, "视频里展示了什么？")
+    assert post.ai_summary is None

@@ -18,6 +18,7 @@ from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
 from astrbot.core.star.filter.command import GreedyStr
 
 from .core.config import PluginConfig
+from .core.interpret import InterpretError, InterpretService
 from .core.models import LoginStatus, Post
 from .core.parsers import QQChannelParser
 from .core.renderer import PostCardRenderer, SearchCandidateRenderer
@@ -27,6 +28,7 @@ from .core.translate import TranslationService
 from .core.utils.arbiter import ArbiterContext, EmojiLikeArbiter
 from .core.utils.selection import SearchSelection, SearchSelectionManager
 from .core.utils.share import (
+    URL_RE,
     QQShareCard,
     extract_json_url,
     extract_qq_card_url,
@@ -82,6 +84,7 @@ class ParserPlugin(Star):
         self.cfg = PluginConfig(config, context=context)
         self.service = ParserService(self.cfg)
         self.translator = TranslationService(self.cfg)
+        self.interpret_service = InterpretService(self.cfg, self.service.load_media)
         self.card_renderer = PostCardRenderer(self.cfg, self.service)
         self.sender = MessageSender(
             self.cfg, self.service, self.card_renderer, translator=self.translator
@@ -92,7 +95,11 @@ class ParserPlugin(Star):
         )
         self.arbiter = EmojiLikeArbiter()
         self.web_controller = WebController(
-            context, self.cfg, self.service, translator=self.translator
+            context,
+            self.cfg,
+            self.service,
+            translator=self.translator,
+            interpret_service=self.interpret_service,
         )
 
     async def initialize(self) -> None:
@@ -471,6 +478,42 @@ class ParserPlugin(Star):
             send_post=partial(self.sender.send_post, event),
         )
 
+    @staticmethod
+    def _first_post_link(text: str) -> str:
+        delimited = re.sub(r"[，。！？、；]", " ", text)
+        match = URL_RE.search(delimited)
+        return match[0].rstrip(".)]】,") if match else ""
+
+    @filter.command("AI解读", priority=1)
+    async def interpret_post(self, event: AstrMessageEvent, arguments: GreedyStr):
+        """Summarize or answer a question about a linked or quoted post."""
+        try:
+            url = self._first_post_link(arguments)
+            question = arguments.replace(url, "", 1) if url else arguments
+            if not url:
+                reply = next(
+                    (seg for seg in event.get_messages() if isinstance(seg, Reply)),
+                    None,
+                )
+                if reply is not None:
+                    quoted = [reply.message_str, reply.text]
+                    quoted.extend(
+                        seg.text for seg in reply.chain or () if isinstance(seg, Plain)
+                    )
+                    url = self._first_post_link(
+                        "\n".join(part for part in quoted if part)
+                    )
+            answer = await self.interpret_service.answer_url(
+                url,
+                question.strip(),
+                parse_url=self.service.parse_url,
+                session_id=event.unified_msg_origin,
+            )
+        except InterpretError as exc:
+            answer = str(exc)
+        yield event.plain_result(answer)
+        event.stop_event()
+
     async def _parse_share_card(self, card: QQShareCard, target: str) -> Post | None:
         """Resolve a title-only QQ share card using an exact title match."""
         parser = self.service.get_parser(card.platform)
@@ -615,3 +658,23 @@ class ParserPlugin(Star):
         except Exception as exc:
             logger.error("[LLM Tool] Failed to parse URL %s: %s", url, exc)
             return f"Failed to parse media URL: {exc}"
+
+    @filter.llm_tool(name="interpret_post")
+    async def llm_interpret_post(
+        self, event: AstrMessageEvent, url: str, question: str = ""
+    ) -> str:
+        """Interpret a post given its URL.
+
+        Args:
+            url(string): Required URL of the post to interpret.
+            question(string): Optional question about the linked post.
+        """
+        try:
+            return await self.interpret_service.answer_url(
+                url,
+                question,
+                parse_url=self.service.parse_url,
+                session_id=event.unified_msg_origin,
+            )
+        except InterpretError as exc:
+            return str(exc)
