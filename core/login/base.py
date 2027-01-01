@@ -13,6 +13,10 @@ class PlatformLoginError(ValueError):
     """Indicate a platform login protocol failure."""
 
 
+class PlatformTransientLoginError(PlatformLoginError):
+    """Indicate a temporary platform or network failure safe to retry."""
+
+
 class PlatformVerificationRequired(PlatformLoginError):
     """Indicate that the platform requires an extra verification step."""
 

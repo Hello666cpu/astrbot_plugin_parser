@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from contextlib import aclosing
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -13,13 +14,14 @@ from ...login.base import (
     LoginPollResult,
     LoginPollState,
     PlatformLoginError,
+    PlatformTransientLoginError,
     PlatformUser,
     QRLoginChallenge,
     QRLoginProvider,
     read_login_response_body,
 )
 from ...login.qr import QRLogin, render_login_qr_png
-from ...utils.cookie import is_safe_cookie_value, parse_cookie_config
+from ...utils.cookie import is_safe_cookie_value, parse_cookie_text
 
 
 class CNBCredentialsRejected(PlatformLoginError):
@@ -133,6 +135,8 @@ class CNBLoginProvider(QRLoginProvider):
 
         url = f"{self.STATE_URL}/{state}"
         status, payload = await self._get_json(url, params={"uuid": uuid})
+        if status >= 500:
+            raise PlatformTransientLoginError("CNB 登录服务暂时不可用。")
         if payload is not None:
             code, message = self._error_fields(payload)
             if status == 400 and (
@@ -146,8 +150,6 @@ class CNBLoginProvider(QRLoginProvider):
                 raise PlatformLoginError(
                     message or "CNB 扫码登录失败，请重新获取二维码。"
                 )
-        if status >= 500:
-            raise PlatformLoginError("CNB 登录服务暂时不可用。")
         if status != 200 or payload is None:
             _, message = self._error_fields(payload or {})
             raise PlatformLoginError(
@@ -236,7 +238,9 @@ class CNBLoginProvider(QRLoginProvider):
         except PlatformLoginError:
             raise
         except httpx.HTTPError as exc:
-            raise PlatformLoginError("CNB 登录服务请求失败，请稍后重试。") from exc
+            raise PlatformTransientLoginError(
+                "CNB 登录服务请求失败，请稍后重试。"
+            ) from exc
         try:
             decoded = json.loads(body)
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -332,18 +336,40 @@ class CNBLogin(QRLogin):
             True for a verified account, False for missing or explicitly
             rejected credentials, or None when the result is inconclusive.
         """
-        cookies = dict(parse_cookie_config(raw))
-        if not cookies or not all(
-            is_safe_cookie_value(name) and is_safe_cookie_value(value)
-            for name, value in cookies.items()
-        ):
+        header = self._validation_cookie_header(raw)
+        if not header:
             return False
-        header = "; ".join(f"{name}={value}" for name, value in cookies.items())
         try:
             async with aclosing(self._provider_type(self._config)) as provider:
                 user = await provider.get_current_user(header)
         except CNBCredentialsRejected:
             return False
+        except PlatformLoginError:
+            return None
         except httpx.HTTPStatusError as exc:
             return False if exc.response.status_code in {401, 403} else None
         return True if user is not None else None
+
+    @classmethod
+    def _validation_cookie_header(cls, raw: str) -> str:
+        parsed = urlsplit(CNBLoginProvider.USER_URL)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path or "/"
+        secure = parsed.scheme == "https"
+        values: dict[str, tuple[int, str]] = {}
+        for cookie in parse_cookie_text(raw, default_domain="cnb.cool"):
+            if not cookie.match(host, path, secure):
+                continue
+            if not (
+                is_safe_cookie_value(cookie.name)
+                and is_safe_cookie_value(cookie.value)
+            ):
+                return ""
+            current = values.get(cookie.name)
+            if current is None or len(cookie.path) > current[0]:
+                values[cookie.name] = (len(cookie.path), cookie.value)
+        if not values:
+            return ""
+        return "; ".join(
+            f"{name}={value}" for name, (_, value) in values.items()
+        )
