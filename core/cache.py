@@ -228,6 +228,7 @@ class ParserCache:
 
     def __init__(self) -> None:
         self._posts = _CacheTable[PostKey, Post](ttl=900, capacity=128)
+        self._sent_posts: OrderedDict[str, tuple[float, Post]] = OrderedDict()
         self._search_pages = _CacheTable[SearchPageKey, Page[Post]](
             ttl=120, capacity=64
         )
@@ -248,6 +249,37 @@ class ParserCache:
             A copy of the cached or newly loaded post.
         """
         return await self._posts.get(key, load=load)
+
+    def remember_sent_post(self, session_id: str, post: Post, *, ttl: float) -> None:
+        """Keep the latest successful delivery in each chat session.
+
+        Args:
+            session_id: Unified message origin of the recipient.
+            post: Original parsed post that was delivered.
+            ttl: Maximum age of the session record in seconds.
+        """
+        if not session_id:
+            return
+        self._sent_posts[session_id] = (monotonic() + ttl, post)
+        self._sent_posts.move_to_end(session_id)
+        if len(self._sent_posts) > 128:
+            self._sent_posts.popitem(last=False)
+
+    def last_sent_post(self, session_id: str) -> Post | None:
+        """Read the original post without refreshing the delivery timestamp.
+
+        Args:
+            session_id: Unified message origin of the recipient.
+
+        Returns:
+            The session's latest post while the delivery record is fresh.
+        """
+        if entry := self._sent_posts.get(session_id):
+            expiry, post = entry
+            if expiry > monotonic():
+                return post
+            del self._sent_posts[session_id]
+        return None
 
     async def get_search_page(
         self,
@@ -295,9 +327,16 @@ class ParserCache:
         self._posts.invalidate_platform(platform)
         self._search_pages.invalidate_platform(platform)
         self._comment_pages.invalidate_platform(platform)
+        for session_id in [
+            session_id
+            for session_id, (_, post) in self._sent_posts.items()
+            if post.platform.name == platform
+        ]:
+            del self._sent_posts[session_id]
 
     async def aclose(self) -> None:
         """Clear the cache and cancel outstanding loader tasks."""
+        self._sent_posts.clear()
         await asyncio.gather(
             self._posts.aclose(),
             self._search_pages.aclose(),

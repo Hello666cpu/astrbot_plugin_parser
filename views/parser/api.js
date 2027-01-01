@@ -23,6 +23,10 @@ export function translateContent(id, keys, comments = false) {
   return bridge.apiPost("translate", comments ? { id, keys, comments } : { id, keys });
 }
 
+export function interpretPost(id, question) {
+  return bridge.apiPost("interpret", { id, question });
+}
+
 export function getSearchThumbnail(candidateId, kind) {
   const query = { id: candidateId };
   if (kind) query.kind = kind;

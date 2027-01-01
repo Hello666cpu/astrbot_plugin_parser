@@ -1,9 +1,10 @@
 import { downloadMedia, getComments, getResult, getSearchThumbnail, searchMedia, startParse, translateContent } from "./api.js";
 import { renderGallery } from "./gallery.js";
 import { setIcon } from "./icons.js";
+import { createInterpretationControls } from "./interpretation.js";
 import { setupPlatformManagement } from "./platforms.js";
 import { setupSamples } from "./samples.js";
-import { action, bridge, byId, makeElement, mediaUrl, safeUrl, t, translate } from "./ui.js";
+import { action, bridge, byId, makeElement, mediaUrl, renderArticle, safeUrl, t, translate } from "./ui.js";
 
 const input = byId("source");
 const status = byId("status");
@@ -35,6 +36,7 @@ let inputText = "";
 let resultData;
 let media = [];
 let onDemandTranslation = false;
+let onDemandInterpretation = false;
 const translationCache = new Map();
 const translatedViews = new WeakSet();
 const TRANSLATION_BATCH_SIZE = 64;
@@ -160,19 +162,6 @@ function localText(key, className) {
   const node = makeElement("p", className);
   node.dataset.i18n = key;
   return node;
-}
-
-function renderArticle(html) {
-  const article = makeElement("div", "article-markdown");
-  // The server renders Markdown with raw HTML disabled.
-  article.innerHTML = html;
-  for (const link of article.querySelectorAll("a[href]")) {
-    if (safeUrl(link.getAttribute("href"))) {
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-    }
-  }
-  return article;
 }
 
 function translationBlock(translation, { markdown = false, className = "" } = {}) {
@@ -807,6 +796,11 @@ function renderResult(data, fallbackUrl = "") {
     }
   }
   if (translatable.length) byline.append(createTranslationButton(data, translatable).button);
+  if (onDemandInterpretation && currentJob && data === resultData) {
+    const interpretation = createInterpretationControls(data, currentJob);
+    byline.append(interpretation.button);
+    panel.append(interpretation.panel);
+  }
   if (byline.childNodes.length) heading.append(byline);
 
   const stats = makeElement("div", "post-stats");
@@ -1007,6 +1001,7 @@ async function parseInput(text, platform, candidateId) {
   resultData = undefined;
   media = [];
   onDemandTranslation = false;
+  onDemandInterpretation = false;
   translationCache.clear();
   updateStatus("parsing");
   try {
@@ -1018,6 +1013,7 @@ async function parseInput(text, platform, candidateId) {
       if (typeof state.translation_on_demand === "boolean") {
         onDemandTranslation = state.translation_on_demand;
       }
+      onDemandInterpretation = state.interpretation_on_demand === true;
       if (state.result && !resultData) {
         resultData = state.result;
         showResult();

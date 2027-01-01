@@ -13,8 +13,6 @@ from uuid import uuid4
 
 import botpy.message
 from aiocqhttp.exceptions import ActionFailed
-from botpy.http import Route
-
 from astrbot.api import logger
 from astrbot.core.message.components import (
     BaseMessageComponent,
@@ -33,6 +31,7 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
 from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
     QQOfficialMessageEvent,
 )
+from botpy.http import Route
 
 from .config import PluginConfig
 from .exception import (
@@ -62,6 +61,7 @@ from .models import (
 )
 from .renderer import PostCardRenderer
 from .service import ParserService
+from .translate import TranslationService
 from .utils.chat import (
     format_chat_comments,
     format_live_details,
@@ -90,10 +90,13 @@ class MessageSender:
         config: PluginConfig,
         service: ParserService,
         renderer: PostCardRenderer,
+        *,
+        translator: TranslationService | None = None,
     ):
         self.cfg = config
         self.service = service
         self.renderer = renderer
+        self.translator = translator
 
     async def send_search_candidates(
         self, event: AstrMessageEvent, image_bytes: bytes
@@ -961,8 +964,8 @@ class MessageSender:
         if card_post is not None:
             try:
                 translations = {}
-                translator = self.service.translator
-                if translator.card_enabled:
+                translator = self.translator
+                if translator is not None and translator.card_enabled:
                     try:
                         translations = await translator.translate_post(card_post)
                     except Exception:

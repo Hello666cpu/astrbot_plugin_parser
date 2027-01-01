@@ -458,6 +458,20 @@ button:disabled { opacity: .55; cursor: default; }
 }
 .translation-toggle:not(:disabled):is(:hover, :focus-visible) { text-decoration: underline; }
 .translation-toggle[aria-busy="true"] { cursor: progress; }
+.post-interpretation {
+  border-top: 1px solid var(--border); margin: 16px 0 8px; padding-top: 12px;
+}
+.interpretation-answer { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.interpretation-answer > .article-markdown { white-space: normal; }
+.interpretation-answer:not([hidden]) + .interpretation-answer:not([hidden]) {
+  margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border);
+}
+.interpretation-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.interpretation-form input {
+  flex: 1 1 160px; min-width: 0; padding: 6px 8px;
+  border: 1px solid var(--border); border-radius: 6px;
+  color: inherit; background: transparent; font: inherit;
+}
 .translation { margin: 0 0 8px; }
 .translation > .copy { margin: 0; }
 .item > .translation { margin: 0 0 8px; }
