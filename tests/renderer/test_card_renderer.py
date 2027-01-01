@@ -421,6 +421,38 @@ async def test_render_card_draws_local_media_and_referenced_post(
 
 
 @pytest.mark.asyncio
+async def test_card_draws_watermark_when_post_requests_one(
+    make_parser_config, plugin_dir: Path
+):
+    config = make_parser_config("cnb")
+    config.font_path = plugin_dir / "resources" / "HYSongYunLangHeiW-1.ttf"
+    config.logo_dir = plugin_dir / "views" / "parser" / "logos"
+    renderer = PostCardRenderer(config, ParserService(config))
+    renderer.load_resources()
+    platform = Platform("cnb", "CNB")
+
+    plain = await renderer.render_card(
+        Post(platform, title="测试", contents=[TextContent("私密 Issue")])
+    )
+    marked = await renderer.render_card(
+        Post(
+            platform,
+            title="测试",
+            contents=[TextContent("私密 Issue")],
+            watermark="cnb.dclNHVEUAGA",
+        )
+    )
+
+    assert plain is not None and marked is not None
+    with Image.open(plain.paths[0]) as before, Image.open(marked.paths[0]) as after:
+        assert before.size == after.size
+        difference = ImageChops.difference(
+            before.convert("RGB"), after.convert("RGB")
+        )
+        assert difference.getbbox() is not None
+
+
+@pytest.mark.asyncio
 async def test_paginated_reference_keeps_nested_layout_and_reading_order(
     make_parser_config, plugin_dir, monkeypatch
 ):

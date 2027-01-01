@@ -362,6 +362,8 @@ def serialize_post(
     }
     if post.device:
         response["device"] = post.device
+    if post.watermark:
+        response["watermark"] = post.watermark
     if galleries:
         response["galleries"] = galleries
     if post.comments or post.comment_count is not None:

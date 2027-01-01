@@ -449,7 +449,15 @@ button:disabled { opacity: .55; cursor: default; }
   padding-inline: 0;
 }
 .result-status { padding: 4px 0; }
-.result { padding: 16px 0 4px; min-width: 0; }
+.result { padding: 16px 0 4px; min-width: 0; position: relative; }
+.result-watermark {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background-repeat: repeat;
+  background-size: 240px 150px;
+}
 .result-heading h2 { font-size: 23px; line-height: 1.3; margin: 6px 0 8px; overflow-wrap: anywhere; }
 .byline { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .translation-toggle {
@@ -896,6 +904,9 @@ dialog::backdrop { background: rgb(0 0 0 / .55); }
 .platform-primary { background: var(--platform-tint); color: var(--accent); }
 .platform-primary:not(:disabled):hover { background: var(--active-tint); border-color: var(--accent); }
 .cookie-dialog { width: min(calc(100% - 32px), 480px); }
+.confirm-dialog { width: min(calc(100% - 32px), 420px); }
+.confirm-message { margin: 16px 0 20px; line-height: 1.6; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .cookie-form { display: grid; gap: 10px; padding: 16px 20px 20px; }
 .cookie-form label { font-weight: 600; }
 .cookie-form textarea {

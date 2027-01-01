@@ -171,6 +171,15 @@ class Post:
     """平台报告的整帖观看量，可对应浏览、阅读或播放量"""
     device: str = ""
     """平台展示的帖子发布设备或客户端名称"""
+    watermark: str = ""
+    """平台要求展示在正文和卡片上的水印文字"""
+    is_private: bool = False
+    """内容来自私密仓库（含 Internal），展示前需要二次确认。"""
+
+    repo_visibility: str = ""
+
+    """仓库可见性（小写）：public/private/internal/secret；secret 在解析阶段即被拒绝。"""
+    """来源仓库的可见性（如 CNB 的 public/private/internal/secret）"""
     like_count: int | None = None
     """平台返回的点赞量"""
     favorite_count: int | None = None

@@ -11,6 +11,10 @@ export function getResult(id) {
   return bridge.apiGet("result", { id });
 }
 
+export function confirmParse(id, confirm) {
+  return bridge.apiPost("parse/confirm", { id, confirm });
+}
+
 export function searchMedia(platform, keyword, page) {
   return bridge.apiPost("search", { platform, keyword, page });
 }

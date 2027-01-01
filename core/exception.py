@@ -25,6 +25,10 @@ class ContentUnavailableError(ParseException):
     """The requested content is unavailable on the platform."""
 
 
+class SecretRepositoryError(ContentUnavailableError):
+    """The requested content belongs to a secret repository and is forbidden."""
+
+
 class TipException(ParseException):
     """提示异常"""
 
