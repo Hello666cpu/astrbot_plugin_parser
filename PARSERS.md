@@ -80,6 +80,8 @@ WebUI 按知乎返回的续页位置加载文章、回答和问题的一级评�
 
 支持需要登录的关键词搜索。使用 `知乎搜索 <关键词>` 或在插件 WebUI 选择知乎，复用平台配置的知乎网页版 Cookie 请求 `search_v3` 接口。请求会使用 Cookie 中的 `d_c0` 生成 `x-zse-96` 签名，因此需填写包含 `d_c0` 的完整网页版 Cookie；缺少 `d_c0` 时会提示重新配置。候选按接口顺序去重，包含回答、文章、问题和想法，提供标题、摘要、作者、封面、发布时间和互动数；选中后按对应链接解析。
 
+扫码登录先读取登录页、申请匿名设备标识（`/udid`）和登录票据，再携带 `_xsrf`（`x-xsrftoken`）及 `x-zse-96` 签名创建二维码并轮询状态。知乎触发人机或设备验证时，可直接在插件页的登录弹窗内完成安全验证，验证通过后自动继续生成二维码并轮询；触发 IP/账号硬封禁时会提示原因，请求被平台限流时单独提示稍后重试。
+
 实现见 [zhihu/](core/parsers/zhihu/)。测试见 [解析](tests/parsers/zhihu/test_parser.py)、[登录](tests/parsers/zhihu/test_login.py)、[搜索](tests/parsers/zhihu/test_search.py)。
 
 ## QQ空间
@@ -291,9 +293,11 @@ WebUI 按页码续载公开一级评论。
 
 正文内嵌的 WebM 和 MP4 直链按原文顺序显示。支持博客园和 Gitee 的直链，下载时检查跳转目标并沿用插件的大小限制。
 
+支持 `博客园搜索 <关键词>` 搜索公开文章：优先通过博客园官方搜索页（实际请求 `zzkx.cnblogs.com/s/blogpost`）读取每页约 10 条的整页有效候选，提供标题、摘要、作者及主页、发布时间、推荐数、评论数和浏览量；链接规范为 `/p/`、`/articles/` 或 `/archive/` 文章地址并复用现有文章解析。官方搜索页使用 `curl_cffi` 按当前版本支持的 `BrowserType` 动态轮换浏览器 TLS 指纹重试，仅发送 `zzk-captcha` 验证 Cookie（不发送其他账号 Cookie）；若全部指纹仍返回人机验证页，会自动回退到 360 搜索的 `site:cnblogs.com` 站点索引读取公开文章，过滤为规范博客园文章链接（标题、摘要、作者和日期可用，推荐/评论/浏览计数为空）。两者仍要求验证时才提示人机验证，可在博客园平台配置中填写浏览器完成验证后的 `zzk-captcha`（可选填写对应的 `User-Agent`），选中候选后可预览文章。
+
 作者头像从公开文章列表的前三页按博客地址匹配。列表里有该作者的头像时，预览会显示头像。
 
-实现见 [cnblogs.py](core/parsers/cnblogs.py)。测试见 [解析](tests/parsers/test_cnblogs.py)。
+实现见 [cnblogs.py](core/parsers/cnblogs.py)。测试见 [解析与搜索](tests/parsers/test_cnblogs.py)。
 
 ## Linux DO
 

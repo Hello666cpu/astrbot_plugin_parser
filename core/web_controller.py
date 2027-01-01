@@ -350,6 +350,7 @@ class WebController:
         self.config = config
         self.service = service
         self.jobs: dict[str, ParseJob] = {}
+        self._login_verifications: dict[str, object] = {}
         self._search_candidates: OrderedDict[str, SearchEntry] = OrderedDict()
         routes = (
             ("/platforms", self.platforms, ["GET"], "List parsers"),
@@ -374,6 +375,12 @@ class WebController:
             ("/media/download", self.download, ["GET"], "Download parsed media"),
             ("/login", self.login, ["GET"], "Stream platform login status"),
             ("/login/check", self.check_login, ["POST"], "Check platform credentials"),
+            (
+                "/login/verification",
+                self.verify_login,
+                ["POST"],
+                "Submit platform login verification",
+            ),
         )
         for route, handler, methods, description in routes:
             context.register_web_api(
@@ -388,6 +395,11 @@ class WebController:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self.jobs.clear()
+        for verification in self._login_verifications.values():
+            cancel = getattr(verification, "cancel", None)
+            if callable(cancel):
+                cancel()
+        self._login_verifications.clear()
         self._search_candidates.clear()
 
     async def platforms(self):
@@ -1308,16 +1320,60 @@ class WebController:
             return error_response("loginUnavailable", status_code=404)
 
         async def events() -> AsyncGenerator[str, None]:
+            verification_ids: list[str] = []
             try:
                 async with aclosing(self.service.login(platform)) as updates:
                     async for update in updates:
                         data = {"status": update.status.value}
+                        if update.message:
+                            data["message"] = update.message
                         if update.status == LoginStatus.QR_READY and update.qr_code:
                             data["qr"] = base64.b64encode(update.qr_code).decode(
                                 "ascii"
                             )
+                        verification = getattr(update, "verification", None)
+                        if (
+                            update.status == LoginStatus.VERIFICATION_REQUIRED
+                            and verification is not None
+                        ):
+                            payload = verification.public_payload()
+                            verification_id = payload.get("id")
+                            if isinstance(verification_id, str) and verification_id:
+                                self._login_verifications[verification_id] = (
+                                    verification
+                                )
+                                verification_ids.append(verification_id)
+                            data["verification"] = payload
                         yield f"data: {json.dumps(data)}\n\n"
             except Exception:
                 yield 'data: {"status":"failed"}\n\n'
+            finally:
+                for verification_id in verification_ids:
+                    verification = self._login_verifications.pop(
+                        verification_id, None
+                    )
+                    cancel = getattr(verification, "cancel", None)
+                    if callable(cancel):
+                        cancel()
 
         return stream_response(events())
+
+    async def verify_login(self):
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("invalidVerification", status_code=400)
+        verification_id = payload.get("id")
+        result = payload.get("result")
+        verification = (
+            self._login_verifications.get(verification_id)
+            if isinstance(verification_id, str)
+            else None
+        )
+        if verification is None:
+            return error_response("verificationExpired", status_code=404)
+        if not isinstance(result, str):
+            return error_response("invalidVerification", status_code=400)
+        submit = getattr(verification, "submit", None)
+        if not callable(submit):
+            return error_response("verificationExpired", status_code=404)
+        return json_response(await submit(result))

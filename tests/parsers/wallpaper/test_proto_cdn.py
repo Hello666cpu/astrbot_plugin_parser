@@ -161,6 +161,27 @@ def test_process_depot_chunk_vzip():
         process_depot_chunk(bad_chunk, _encrypt_steam(vzip, key), key)
 
 
+def test_process_depot_chunk_rejects_corrupt_vzip_lzma():
+    pytest.importorskip("cryptography")
+    key = b"D" * 32
+    plain = b"corrupt"
+    chunk = ManifestChunk(
+        sha=b"\x01" * 20,
+        crc=zlib.adler32(plain, 0) & 0xFFFFFFFF,
+        offset=0,
+        cb_original=len(plain),
+        cb_compressed=0,
+    )
+    vzip = (
+        struct.pack("<HBI", 0x5A56, ord("a"), 0)
+        + b"\x5d\x00\x00\x80\x00"
+        + b"\x00" * 16
+        + struct.pack("<IIH", zlib.crc32(plain), len(plain), 0x767A)
+    )
+    with pytest.raises(SteamDownloadError, match="VZip"):
+        process_depot_chunk(chunk, _encrypt_steam(vzip, key), key)
+
+
 def test_process_depot_chunk_vzstd():
     pytest.importorskip("cryptography")
     zstandard = pytest.importorskip("zstandard")

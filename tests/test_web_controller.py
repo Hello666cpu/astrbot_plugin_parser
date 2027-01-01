@@ -1459,6 +1459,74 @@ async def test_login_stream_encodes_qr_and_closes_flow(
     assert closed.is_set()
 
 
+@pytest.mark.asyncio
+async def test_login_stream_exposes_and_submits_in_page_verification(
+    controller: WebController, monkeypatch: pytest.MonkeyPatch
+):
+    class FakeVerification:
+        id = "verification-1"
+        available = True
+
+        def __init__(self):
+            self.ready = asyncio.Event()
+            self.cancelled = False
+            self.result = None
+
+        async def submit(self, result):
+            self.result = result
+            self.ready.set()
+            return {"success": True}
+
+        def public_payload(self):
+            return {
+                "id": self.id,
+                "kind": "zhihu_captcha",
+                "available": self.available,
+                "scripts": [
+                    "https://cstaticdun.126.net/load.min.js",
+                    "https://captcha.zhihu.com/api/v1/captcha/js?sessionId=x",
+                ],
+            }
+
+        def cancel(self):
+            self.cancelled = True
+
+    verification = FakeVerification()
+
+    async def login(platform: str):
+        yield LoginEvent(
+            LoginStatus.VERIFICATION_REQUIRED, verification=verification
+        )
+        await verification.ready.wait()
+        yield LoginEvent(LoginStatus.QR_READY, b"qr")
+
+    monkeypatch.setattr(controller.service, "login", login)
+    monkeypatch.setattr(
+        controller.service,
+        "find_login_platforms",
+        lambda: [Platform("zhihu", "Zhihu")],
+    )
+    with bind_request(query="platform=zhihu"):
+        response = await controller.login()
+    events = response.body_iterator
+    first = json.loads((await anext(events)).removeprefix("data: ").strip())
+    assert first["status"] == "verification_required"
+    assert first["verification"]["id"] == "verification-1"
+    with bind_request({"id": "missing", "result": "ticket"}):
+        missing = await controller.verify_login()
+    assert missing.status_code == 404
+    with bind_request({"id": "verification-1", "result": "ticket"}):
+        submitted = await controller.verify_login()
+    assert submitted.status_code == 200
+    assert json.loads(bytes(submitted.body)) == {"success": True}
+    assert verification.result == "ticket"
+    second = json.loads((await anext(events)).removeprefix("data: ").strip())
+    assert second == {"status": "qr_ready", "qr": "cXI="}
+    await events.aclose()
+    assert verification.cancelled is True
+    assert "verification-1" not in controller._login_verifications
+
+
 class _TranslationProvider:
     def __init__(self, text: str = '{"language_code":"en","text":"你好世界"}') -> None:
         self.text = text

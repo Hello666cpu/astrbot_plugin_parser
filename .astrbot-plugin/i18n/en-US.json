@@ -113,7 +113,7 @@
         "unavailable": "Unknown"
       },
       "loginStates": {
-        "verification_required": "Complete the additional verification in the platform's official app or website, then try again.",
+        "verification_required": "Complete the security check below.",
         "browser_cookie_required": "Return to Platform management and configure a Cookie from the platform's website.",
         "starting": "Generating QR code…",
         "qr_ready": "Scan with the platform app.",
@@ -138,7 +138,9 @@
       "noSearchResults": "No results found",
       "searchFinished": "No more results",
       "searchPlays": "plays",
-      "searchFailed": "Search failed. Try again shortly."
+      "searchFailed": "Search failed. Try again shortly.",
+      "startVerification": "Reopen verification",
+      "verificationFailed": "Verification failed. Try again."
     }
   }
 }

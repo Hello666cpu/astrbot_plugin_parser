@@ -125,7 +125,7 @@
         "timeout": "登录超时",
         "failed": "登录失败",
         "credentials_rejected": "已确认扫码，但平台未接受这次登录的凭证",
-        "verification_required": "平台要求额外验证，请在官方应用或网页完成后重试",
+        "verification_required": "请在下方完成安全验证",
         "browser_cookie_required": "请返回平台管理，配置官网浏览器签发的 Cookie 后重试",
         "busy": "此平台已有登录流程",
         "save_failed": "平台已确认登录，但凭据保存失败"
@@ -138,7 +138,9 @@
       "noSearchResults": "没有找到相关内容",
       "searchFinished": "没有更多搜索结果",
       "searchPlays": "次播放",
-      "searchFailed": "搜索失败，请稍后重试"
+      "searchFailed": "搜索失败，请稍后重试",
+      "startVerification": "重新打开验证",
+      "verificationFailed": "验证未通过，请重试"
     }
   }
 }

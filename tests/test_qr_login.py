@@ -1,5 +1,6 @@
 """Exercise the shared QR login flow."""
 
+import asyncio
 from contextlib import aclosing
 from io import BytesIO
 from unittest.mock import AsyncMock
@@ -96,3 +97,68 @@ async def test_qr_login_check_preserves_inconclusive_result(make_parser_config):
     flow = QRLogin(config, TestProvider)
 
     assert await flow.check("z_c0=configured") is None
+
+
+@pytest.mark.asyncio
+async def test_qr_login_waits_for_in_plugin_verification(make_parser_config):
+    image = BytesIO()
+    Image.new("RGB", (8, 8)).save(image, format="PNG")
+
+    class FakeVerification:
+        id = "verification-id"
+        available = True
+        error = ""
+
+        def __init__(self):
+            self.ready = asyncio.Event()
+
+        async def prepare(self):
+            return None
+
+        async def wait(self):
+            await self.ready.wait()
+
+        async def submit(self, result):
+            assert result == "ne-ticket"
+            self.ready.set()
+            return {"success": True}
+
+        def public_payload(self):
+            return {"id": self.id, "available": self.available}
+
+        def cancel(self):
+            return None
+
+    class TestProvider(QRLoginProvider):
+        name = "zhihu"
+        display_name = "Zhihu"
+        calls = 0
+
+        async def create_qr_challenge(self):
+            TestProvider.calls += 1
+            if TestProvider.calls == 1:
+                raise PlatformVerificationRequired(
+                    "verification", verification=FakeVerification()
+                )
+            return QRLoginChallenge("challenge", image.getvalue(), 60)
+
+        async def poll_qr_status(self, session_key):
+            return LoginPollResult(LoginPollState.SUCCESS, "z_c0=new")
+
+        async def get_current_user(self, cookie_header):
+            raise AssertionError("Unexpected account lookup")
+
+    config = make_parser_config("zhihu", cookies="z_c0=previous")
+    flow = QRLogin(config, TestProvider)
+    async with aclosing(flow.run()) as events:
+        verification_event = await anext(events)
+        assert verification_event.status is LoginStatus.VERIFICATION_REQUIRED
+        verification = verification_event.verification
+        assert verification.public_payload()["id"] == "verification-id"
+        pending = asyncio.create_task(anext(events))
+        await asyncio.sleep(0)
+        assert await verification.submit("ne-ticket") == {"success": True}
+        qr_event = await asyncio.wait_for(pending, 1)
+        assert qr_event.status is LoginStatus.QR_READY
+        credential = await anext(events)
+        assert credential.cookies == "z_c0=new"
