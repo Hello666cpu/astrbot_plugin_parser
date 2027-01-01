@@ -1,7 +1,6 @@
 """Behavioral tests for interpretation links and entry points."""
 
 import asyncio
-from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, call
 
 import pytest
@@ -23,15 +22,17 @@ POSTS = {url: Post(PLATFORM, url=url) for url in (POST_A, POST_B)}
 
 def _plugin(make_parser_config):
     config = make_parser_config("bilibili")
-    config.rules = SimpleNamespace(
-        whitelist=[], blacklist=[], require_at_in_group=False, enable_reply_parse=True
-    )
+    config.rules.whitelist = []
+    config.rules.blacklist = []
+    config.rules.require_at_in_group = False
+    config.rules.enable_reply_parse = True
     config.interpret.enable = True
     plugin = ParserPlugin.__new__(ParserPlugin)
     plugin.cfg = config
-    plugin.service = Mock(spec=ParserService, parse_message=AsyncMock())
+    plugin.service = ParserService(config)
     plugin.sender = Mock(spec=MessageSender)
-    plugin.service.parse_url.side_effect = POSTS.__getitem__
+    plugin.service.parse_message = AsyncMock()
+    plugin.service.parse_url = AsyncMock(side_effect=POSTS.__getitem__)
     plugin.interpret_service = InterpretService(config, plugin.service.load_media)
     plugin.interpret_service.answer = AsyncMock(return_value="回答")
     return plugin
@@ -76,6 +77,7 @@ async def test_quote_uses_first_link_and_leaves_validation_to_parser(
     make_parser_config,
 ):
     plugin = _plugin(make_parser_config)
+    plugin.service.remember_sent_post("session", POSTS[POST_A])
     event = _event(quoted=f"原帖：{POST_B}，另一个链接：{POST_A}")
     assert [answer async for answer in plugin.interpret_post(event, "总结")] == ["回答"]
     plugin.interpret_service.answer.assert_awaited_once_with(
@@ -102,20 +104,30 @@ async def test_plain_reply_does_not_trigger_interpretation(make_parser_config):
 
 
 @pytest.mark.asyncio
-async def test_tool_requires_an_explicit_nonempty_link(make_parser_config):
+async def test_interpretation_defaults_to_last_successful_delivery(make_parser_config):
     plugin = _plugin(make_parser_config)
-    event = _event(POST_A, quoted=POST_B)
+    event = _event(reply_id=None)
+    plugin.sender.send_post.return_value = True
+    await plugin.llm_parse_media_url(event, POST_A)
+    plugin.sender.send_post.return_value = False
+    await plugin.llm_parse_media_url(event, POST_B)
 
-    with pytest.raises(TypeError, match="url"):
-        await plugin.llm_interpret_post(event, question="图里是什么")  # type: ignore[call-arg]
-    assert "请提供一个支持的原帖链接" in await plugin.llm_interpret_post(event, url=" ")
-    plugin.service.parse_url.assert_not_awaited()
+    assert [answer async for answer in plugin.interpret_post(event, "")] == ["回答"]
+    assert await plugin.llm_interpret_post(event, question="图里是什么") == "回答"
+    other_chat = _event(POST_B, quoted=POST_B, session="other")
+    assert "请提供一个支持的原帖链接" in await plugin.llm_interpret_post(other_chat)
+    assert plugin.service.parse_url.await_args_list == [call(POST_A), call(POST_B)]
+    assert plugin.interpret_service.answer.await_args_list == [
+        call(POSTS[POST_A], "", session_id="session"),
+        call(POSTS[POST_A], "图里是什么", session_id="session"),
+    ]
 
 
 @pytest.mark.asyncio
 async def test_tool_uses_specified_url_in_chat_outside_whitelist(make_parser_config):
     plugin = _plugin(make_parser_config)
     plugin.cfg.rules.whitelist = ["other"]
+    plugin.service.remember_sent_post("session", POSTS[POST_A])
     event = _event(POST_A, quoted=POST_A)
 
     assert (

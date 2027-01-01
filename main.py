@@ -296,7 +296,7 @@ class ParserPlugin(Star):
     ) -> bool:
         try:
             post = await self.service.parse_search_result(candidate)
-            return not selection.replaced and await self.sender.send_post(event, post)
+            return not selection.replaced and await self._send_parsed_post(event, post)
         except Exception as exc:
             logger.warning("Failed to deliver selected search item: %s", exc)
             if not selection.replaced:
@@ -304,6 +304,12 @@ class ParserPlugin(Star):
                     event.plain_result("The selected media could not be parsed.")
                 )
             return False
+
+    async def _send_parsed_post(self, event: AstrMessageEvent, post: Post) -> bool:
+        if not await self.sender.send_post(event, post):
+            return False
+        self.service.remember_sent_post(event.unified_msg_origin, post)
+        return True
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("扫码登录")
@@ -475,7 +481,7 @@ class ParserPlugin(Star):
             before_parse=before_parse,
             preferred=preferred,
             fallback=fallback,
-            send_post=partial(self.sender.send_post, event),
+            send_post=partial(self._send_parsed_post, event),
         )
 
     @staticmethod
@@ -484,12 +490,24 @@ class ParserPlugin(Star):
         match = URL_RE.search(delimited)
         return match[0].rstrip(".)]】,") if match else ""
 
-    @filter.command("AI解读", priority=1)
+    async def _interpret_last_sent(self, session_id: str, question: str) -> str:
+        if not self.interpret_service.enabled:
+            raise InterpretError("interpretationDisabled")
+        post = self.service.last_sent_post(session_id)
+        if post is None:
+            raise InterpretError("interpretationTargetRequired")
+        return await self.interpret_service.answer(
+            post, question, session_id=session_id
+        )
+
+    @filter.command("AI解读", alias={"ai解读"})
     async def interpret_post(self, event: AstrMessageEvent, arguments: GreedyStr):
-        """Summarize or answer a question about a linked or quoted post."""
+        """AI解读 <链接>， 默认最近一条"""
         try:
+            session_id = event.unified_msg_origin
             url = self._first_post_link(arguments)
-            question = arguments.replace(url, "", 1) if url else arguments
+            question = (arguments.replace(url, "", 1) if url else arguments).strip()
+            reply = None
             if not url:
                 reply = next(
                     (seg for seg in event.get_messages() if isinstance(seg, Reply)),
@@ -503,12 +521,15 @@ class ParserPlugin(Star):
                     url = self._first_post_link(
                         "\n".join(part for part in quoted if part)
                     )
-            answer = await self.interpret_service.answer_url(
-                url,
-                question.strip(),
-                parse_url=self.service.parse_url,
-                session_id=event.unified_msg_origin,
-            )
+            if url or reply is not None:
+                answer = await self.interpret_service.answer_url(
+                    url,
+                    question,
+                    parse_url=self.service.parse_url,
+                    session_id=session_id,
+                )
+            else:
+                answer = await self._interpret_last_sent(session_id, question)
         except InterpretError as exc:
             answer = str(exc)
         yield event.plain_result(answer)
@@ -651,7 +672,7 @@ class ParserPlugin(Star):
         """
         try:
             post = await self.service.parse_url(url)
-            sent = await self.sender.send_post(event, post)
+            sent = await self._send_parsed_post(event, post)
             if not sent:
                 return "Media parsing completed, but sending failed."
             return "Media parsed and sent successfully."
@@ -661,20 +682,24 @@ class ParserPlugin(Star):
 
     @filter.llm_tool(name="interpret_post")
     async def llm_interpret_post(
-        self, event: AstrMessageEvent, url: str, question: str = ""
+        self, event: AstrMessageEvent, url: str = "", question: str = ""
     ) -> str:
-        """Interpret a post given its URL.
+        """Interpret a linked post or the latest parsed post sent to this chat.
 
         Args:
-            url(string): Required URL of the post to interpret.
+            url(string): Optional post URL. Omit it to use the most recent parsed
+                post sent to this chat within the last 15 minutes.
             question(string): Optional question about the linked post.
         """
         try:
+            session_id = event.unified_msg_origin
+            if not url.strip():
+                return await self._interpret_last_sent(session_id, question)
             return await self.interpret_service.answer_url(
                 url,
                 question,
                 parse_url=self.service.parse_url,
-                session_id=event.unified_msg_origin,
+                session_id=session_id,
             )
         except InterpretError as exc:
             return str(exc)

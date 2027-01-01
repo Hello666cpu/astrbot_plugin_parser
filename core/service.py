@@ -218,6 +218,26 @@ class ParserService:
                 return keyword, match
         return None
 
+    def remember_sent_post(self, session_id: str, post: Post) -> None:
+        """Record a parsed post that was successfully delivered to a chat.
+
+        Args:
+            session_id: Unified message origin of the recipient.
+            post: Original parsed post that was delivered.
+        """
+        self._cache.remember_sent_post(session_id, post, ttl=self._config.result_ttl)
+
+    def last_sent_post(self, session_id: str) -> Post | None:
+        """Look up the last parsed post sent to the supplied chat session.
+
+        Args:
+            session_id: Unified message origin of the recipient.
+
+        Returns:
+            The original parsed post while its delivery record is fresh.
+        """
+        return self._cache.last_sent_post(session_id)
+
     async def parse_url(self, url: str, *, platform_name: str | None = None) -> Post:
         """Parse an explicitly requested link.
 
