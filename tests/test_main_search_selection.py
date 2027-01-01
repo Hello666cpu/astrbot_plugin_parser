@@ -243,6 +243,8 @@ async def test_numbered_selection_expires_without_recalling_menu(chat_search):
         ("linuxdo搜索", "linuxdo"),
         ("今日头条搜索", "toutiao"),
         ("QQ空间搜索", "qzone"),
+        ("CNB搜索", "cnb"),
+        ("cnb搜索", "cnb"),
     ],
 )
 async def test_search_alias_replaces_the_numbered_selection(

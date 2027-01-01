@@ -1,5 +1,6 @@
 ## v2.4.7
 
+- CNB 支持免登录关键词搜索公开 Issue 和 Pull Request：聊天可使用 `CNB搜索 <关键词>`，WebUI 可选择 CNB 搜索。搜索请求 `GET /search` 携带 `Accept: application/json` 与 `scope=public`，不发送登录 Cookie，并过滤非公开可见性条目；两类结果按搜索请求数量平分并交替展示，候选提供标题、摘要、作者及头像、链接、创建和更新时间、评论数，选中后复用现有 Issue/Pull Request 解析。
 - CNB 仓库可见性新增 `Post.repo_visibility`（`public`/`private`/`internal`/`secret`）；密钥仓库（`Secret`）强制禁止解析：配置 Cookie 时先读取页面确认可见性，发现密钥仓库立即抛出 `SecretRepositoryError`，不请求详情接口、不创建 Post、不加载评论；配置 Cookie 时无法确认页面可见性（HTML 失败或缺少 `slugVisibility`）直接拒绝解析（fail-closed）；`ParserService` 对解析结果再做集中拦截，聊天、LLM 解析工具和 WebUI 统一返回禁止提示（`密钥仓库不允许解析` / `secretRepositoryForbidden`）。仅私密仓库（`Private`/`Internal`）触发水印和二次确认，聊天与 WebUI 不再出现密钥仓库确认框；`Secret` 不再沿用私密仓库的 `is_private`/水印回退元数据兼容，仓库可见性仅允许 `public`/`private`/`internal`，其余未知值一律拒绝解析。
 - CNB 私密仓库确认提示文案调整为“检测到 CNB 私密仓库链接…”，在“检测到”与平台名之间补充空格。
 - CNB 支持网页版微信扫码登录与 Cookie 校验（默认关闭）。扫码挑战由 `GET /login/state` 下发 `state`、`uuid` 和票据绑定 Cookie，二维码内容为 `/login/wx/jump?ticket={state}`；轮询携带绑定 Cookie 获取扫码/确认/过期状态，确认后保存会话 Cookie，并通过 `/user` 校验账号。登录弹窗按平台显示提示，CNB 显示“请使用手机微信 App 扫码验证”。

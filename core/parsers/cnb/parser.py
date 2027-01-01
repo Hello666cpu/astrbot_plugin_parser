@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
+from html import unescape
+from itertools import zip_longest
 from re import Match
 from typing import Any, ClassVar
 from urllib.parse import quote, urljoin
@@ -52,8 +54,22 @@ _API_HEADERS = {
 }
 _MEDIA_HOSTS = ("cnb.cool", "cnb.cdn-go.cn")
 _ACTIVITY_PAGE_SIZE = 100
+_SEARCH_URL = f"{_ORIGIN}/search"
+_SEARCH_ACCEPT = "application/json"
+_SEARCH_PAGE_SIZE_CAP = 50
+_SEARCH_SUMMARY_LENGTH = 200
+_SEARCH_TAG = re.compile(r"<[^>]*>")
 _REVIEW_STATES_WITHOUT_BODY = frozenset({"approved", "changes_requested"})
 _MARKDOWN = MarkdownIt("commonmark", {"html": True}).enable(["table", "strikethrough"])
+
+
+def _clean_search_text(value: object) -> str:
+    """Clean titles and highlighted snippets returned by CNB search."""
+    if not isinstance(value, str):
+        return ""
+    if "<" in value:
+        value = _SEARCH_TAG.sub("", value)
+    return " ".join(unescape(value).split())
 
 
 class CNBParser(BaseParser):
@@ -81,6 +97,147 @@ class CNBParser(BaseParser):
         self._resources.push_async_callback(self.downloader.close)
         self._assistant_name = ""
         self._assistant_nickname = ""
+
+    async def search(
+        self, keyword: str, *, page: int = 1, count: int = 10
+    ) -> list[Post]:
+        """Search public CNB Issues and Pull Requests.
+
+        Args:
+            keyword: Search terms.
+            page: One-based result page.
+            count: Requested batch size, split between Issues and Pull Requests.
+
+        Returns:
+            Public Issue and Pull Request candidates in alternating order.
+
+        Raises:
+            ContentUnavailableError: CNB rejects the search request as unavailable.
+            ParseException: CNB returns invalid data or the request fails.
+        """
+        keyword = keyword.strip()
+        if not keyword or count < 1:
+            return []
+        page = max(1, page)
+        size = min((count + 1) // 2, _SEARCH_PAGE_SIZE_CAP)
+        batches: list[list[Post]] = []
+        failures: list[Exception] = []
+        for resource, type_value in (
+            ("issues", "issue"),
+            ("pulls", "pull_request"),
+        ):
+            params = {
+                "key": keyword,
+                "type": type_value,
+                "page": page,
+                "page_size": size,
+                "order_by": "",
+                "scope": "public",
+                "desc": "true",
+            }
+            try:
+                posts = await self._search_resource(resource, params)
+            except (ContentUnavailableError, ParseException) as exc:
+                failures.append(exc)
+                batches.append([])
+                continue
+            batches.append(posts)
+        if len(failures) == len(batches):
+            raise failures[0]
+        return [
+            post
+            for pair in zip_longest(*batches)
+            for post in pair
+            if post is not None
+        ]
+
+    async def _search_resource(
+        self, resource: str, params: dict[str, Any]
+    ) -> list[Post]:
+        raw = await self._request_bytes(
+            _SEARCH_URL,
+            label="搜索",
+            accept=_SEARCH_ACCEPT,
+            params=params,
+            include_cookie=False,
+        )
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ParseException("CNB 搜索返回了无效结果") from exc
+        if not isinstance(payload, dict):
+            raise ParseException("CNB 搜索返回了无效结果")
+        if "results" not in payload:
+            raise ParseException("CNB 搜索返回了无效结果")
+        rows = payload["results"]
+        if rows is None:
+            return []
+        if not isinstance(rows, list):
+            raise ParseException("CNB 搜索返回了无效结果")
+        kind = "issue" if resource == "issues" else "pull"
+        results: list[Post] = []
+        seen: set[str] = set()
+        for row in rows:
+            post = self._search_post(row, resource, kind)
+            if post is None or post.source_id is None or post.source_id in seen:
+                continue
+            seen.add(post.source_id)
+            results.append(post)
+        return results
+
+    def _search_post(self, row: object, resource: str, kind: str) -> Post | None:
+        if not isinstance(row, dict):
+            return None
+        visibility = row.get("repo_visibility_level")
+        if (
+            not isinstance(visibility, str)
+            or visibility.strip().casefold() != "public"
+        ):
+            return None
+        repo = row.get("repo_slug")
+        if not isinstance(repo, str) or re.fullmatch(self._REPO_PATTERN, repo) is None:
+            return None
+        number = row.get("number")
+        if type(number) is int:
+            number_text = str(number)
+        elif isinstance(number, str):
+            number_text = number.strip()
+        else:
+            return None
+        if re.fullmatch(r"[1-9][0-9]{0,18}", number_text) is None:
+            return None
+        title = _clean_search_text(row.get("title"))
+        if not title:
+            return None
+        url = f"{_ORIGIN}/{repo}/-/{resource}/{number_text}"
+        if not is_trusted_https_url(url, ("cnb.cool",)):
+            return None
+        return Post(
+            platform=self.platform,
+            contents=None,
+            source_id=f"{repo}#{kind}:{number_text}",
+            url=url,
+            title=title,
+            summary=self._search_summary(row),
+            author=self._author_from(row.get("author")),
+            timestamp=self._timestamp(row.get("created_time")),
+            updated_at=self._timestamp(row.get("updated_time")),
+            comment_count=parse_count(row.get("comment_counts")),
+            repo_visibility="public",
+        )
+
+    @staticmethod
+    def _search_summary(row: dict[str, Any]) -> str:
+        highlight = row.get("highlight")
+        body = highlight.get("body") if isinstance(highlight, dict) else None
+        if isinstance(body, list):
+            parts = [_clean_search_text(value) for value in body]
+            summary = " ".join(part for part in parts if part)
+        else:
+            summary = _clean_search_text(body)
+        if len(summary) > _SEARCH_SUMMARY_LENGTH:
+            summary = summary[:_SEARCH_SUMMARY_LENGTH].rstrip() + "…"
+        return summary
 
     @handle("cnb.cool/", ITEM_PATTERN)
     async def _parse_link(self, searched: Match[str]) -> Post:
@@ -733,13 +890,16 @@ class CNBParser(BaseParser):
         label: str,
         accept: str,
         params: dict[str, Any] | None = None,
+        include_cookie: bool = True,
     ) -> bytes:
         for _ in range(6):
             if not is_trusted_https_url(url, ("cnb.cool",)):
                 raise ContentUnavailableError("CNB 请求跳转到不受支持的地址")
             headers = dict(_API_HEADERS)
             headers["Accept"] = accept
-            if cookie := self.cookies.get_cookie_header_for_url(url):
+            if include_cookie and (
+                cookie := self.cookies.get_cookie_header_for_url(url)
+            ):
                 headers["Cookie"] = cookie
             try:
                 async with self.session.get(
