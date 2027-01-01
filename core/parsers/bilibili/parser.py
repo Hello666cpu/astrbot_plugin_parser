@@ -1,7 +1,9 @@
 import asyncio
+import re
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import replace
+from html import unescape
 from itertools import chain
 from re import Match
 from sys import platform as sys_platform
@@ -85,6 +87,10 @@ _VIDEO_PAGE_QUERY = (
 )
 _COMMENT_MEDIA_DOMAINS = ("hdslb.com", "bilibili.com")
 _LIVE_PHOTO_DOMAINS = (*_COMMENT_MEDIA_DOMAINS, "bilivideo.com", "bilivideo.cn")
+_TOY_ID_RE = re.compile(
+    r"__TOY_META__\s*=\s*\{[^}]*\b[\"']?toy_id[\"']?\s*:\s*(\d+)"
+)
+_TOY_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 
 
 def _is_pcdn_url(url: str) -> bool:
@@ -304,6 +310,126 @@ class BilibiliParser(BaseParser):
             url=url,
             title=str(data.get("season_title") or data.get("title") or "B站影视"),
             contents=contents,
+        )
+
+    @handle(
+        "bilibili.com/toy/",
+        r"(?<![\w.@/-])(?:https?://)?(?:www\.)?bilibili\.com/toy/"
+        r"(?P<slug>[A-Za-z0-9_-]+)(?=/|[?#\s<>\"')\]，。！？]|$)",
+    )
+    async def _parse_toy(self, searched: Match[str]) -> Post:
+        """解析 Toy 互动作品信息。"""
+        return await self.parse_toy(searched.group("slug"))
+
+    async def parse_toy(self, slug: str) -> Post:
+        """Read public metadata for a Bilibili Toy page.
+
+        The Toy page itself is an interactive HTML app. Resolve its numeric ID
+        from the public shell, then read its metadata from the public Toy API.
+
+        Args:
+            slug: Toy path segment, for example ``weiren``.
+
+        Returns:
+            The Toy title, poster, author, statistics, and play link.
+        """
+        url = f"{WEB_BASE_URL}/toy/{slug}"
+        async with self.session.get(
+            url,
+            headers=self.headers,
+            allow_redirects=True,
+        ) as response:
+            response.raise_for_status()
+            html = await response.text()
+        toy_match = _TOY_ID_RE.search(html)
+        if not toy_match:
+            raise ContentUnavailableError("未能从 B 站 Toy 页面读取作品 ID")
+        toy_id = int(toy_match.group(1))
+        async with self.session.get(
+            "https://api.bilibili.com/x/toy/detail",
+            params={"id": str(toy_id)},
+            headers={**self.headers, "Referer": url},
+            allow_redirects=False,
+        ) as response:
+            response.raise_for_status()
+            payload = await response.json(content_type=None)
+        data = (
+            payload.get("data")
+            if isinstance(payload, dict) and payload.get("code") == 0
+            else None
+        )
+        if not isinstance(data, dict) or not data:
+            raise ContentUnavailableError("B 站未返回 Toy 信息")
+
+        title = str(data.get("title") or "").strip()
+        if not title:
+            title_match = _TOY_TITLE_RE.search(html)
+            title = (
+                unescape(title_match.group(1)).strip()
+                if title_match
+                else "B站 Toy"
+            )
+
+        poster_url = data.get("poster_url") or data.get("icon_url") or ""
+        if not isinstance(poster_url, str):
+            poster_url = ""
+        if poster_url.startswith("//"):
+            poster_url = f"https:{poster_url}"
+        image: ImageContent | None = None
+        if poster_url:
+            suffix = (
+                ".png"
+                if urlparse(poster_url).path.lower().endswith(".png")
+                else ".jpg"
+            )
+            dimensions = None
+            if poster_url == data.get("poster_url"):
+                width = parse_count(data.get("poster_width"))
+                height = parse_count(data.get("poster_height"))
+                if width and height:
+                    dimensions = (width, height)
+            image = ImageContent(
+                self.downloader.download(poster_url, default_suffix=suffix),
+                dimensions=dimensions,
+            )
+
+        author = None
+        author_info = data.get("user_info")
+        if isinstance(author_info, dict):
+            name = str(author_info.get("name") or "").strip()
+            if name:
+                author = self._build_author(
+                    name,
+                    str(author_info.get("face") or ""),
+                    parse_count(author_info.get("mid")) or 0,
+                )
+
+        dyn_stat = data.get("dyn_stat")
+        if not isinstance(dyn_stat, dict):
+            dyn_stat = {}
+        stat = data.get("stat")
+        if not isinstance(stat, dict):
+            stat = {}
+
+        contents: list[Content] = []
+        if image is not None:
+            contents.append(image)
+        contents.append(MarkdownContent(format_markdown_link("在 B 站玩一玩", url)))
+        return Post(
+            platform=self.platform,
+            source_id=str(toy_id),
+            url=url,
+            title=title,
+            cover=image,
+            author=author,
+            timestamp=parse_count(data.get("ctime")),
+            updated_at=parse_count(data.get("mtime")),
+            contents=contents,
+            view_count=parse_count(stat.get("pv")),
+            like_count=parse_count(dyn_stat.get("like")),
+            favorite_count=parse_count(dyn_stat.get("favorite")),
+            share_count=parse_count(dyn_stat.get("share")),
+            comment_count=parse_count(dyn_stat.get("comment")),
         )
 
     @handle("/favlist", r"favlist\?fid=(?P<fav_id>\d+)")

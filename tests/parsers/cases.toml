@@ -79,6 +79,12 @@ url = "https://live.bilibili.com/23585383"
 desc = "B 站番剧分集介绍。"
 url = "https://www.bilibili.com/bangumi/play/ep812"
 
+[bilibili.toy]
+desc = "B 站 Toy 互动作品页面。"
+url = "https://www.bilibili.com/toy/weiren"
+live = true
+media = "img"
+
 [douyin.explicit_id]
 desc = "识别显式标注的抖音作品 ID。"
 url = "aweme_id:7521023890996514083"

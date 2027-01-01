@@ -1074,3 +1074,85 @@ async def test_bilibili_episode_returns_introduction(make_parser, http, response
     assert "Episode" in body_text(result)
     assert not contents_of_type(result, VideoContent)
     assert http.get.call_args.kwargs["params"] == {"ep_id": "812"}
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_returns_metadata_and_play_link(
+    make_parser, http, response, downloader
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    url = CASES["bilibili"]["toy"].url
+    html = (
+        "<title>伪人：异常收容档案</title>"
+        "<script>window.__TOY_META__={toy_id:58804632819712,"
+        "author_mid:7,room:false};</script>"
+    )
+    payload = {
+        "code": 0,
+        "data": {
+            "id": 58804632819712,
+            "title": "伪人：异常收容档案",
+            "poster_url": "https://i0.hdslb.com/bfs/static/toy/app/weiren/poster.jpg",
+            "poster_width": 1200,
+            "poster_height": 900,
+            "icon_url": "https://i0.hdslb.com/bfs/static/toy/app/weiren/icon.png",
+            "url": "https://www.bilibili.com/toy/weiren/index.html",
+            "category": "GAME",
+            "user_info": {
+                "mid": 7,
+                "name": "听装宇宙Official",
+                "face": "https://i1.hdslb.com/bfs/face/author.jpg",
+            },
+            "dyn_stat": {"like": 277, "favorite": 286, "comment": 66, "share": 0},
+            "stat": {"pv": 27461},
+            "ctime": 1700000000,
+            "mtime": 1700000100,
+        },
+    }
+    http.get.side_effect = [response(html=html), response(payload)]
+
+    result = await parser.parse(*parser.search_url(url))
+
+    assert result.source_id == "58804632819712"
+    assert result.url == url
+    assert result.title == "伪人：异常收容档案"
+    assert result.author is not None
+    assert result.author.name == "听装宇宙Official"
+    assert result.author.source_id == "7"
+    assert result.author.profile_url == "https://space.bilibili.com/7"
+    assert (result.timestamp, result.updated_at) == (1700000000, 1700000100)
+    assert result.view_count == 27461
+    assert result.like_count == 277
+    assert result.favorite_count == 286
+    assert result.comment_count == 66
+    assert result.share_count == 0
+    image, link = result.contents
+    assert isinstance(image, ImageContent)
+    assert image.source is downloader.download.return_value
+    assert image.dimensions == (1200, 900)
+    assert result.cover is image
+    assert isinstance(link, MarkdownContent)
+    assert link.text == "[在 B 站玩一玩](<https://www.bilibili.com/toy/weiren>)"
+    assert http.get.call_args_list[0].args == (url,)
+    assert http.get.call_args_list[1].kwargs["params"] == {"id": "58804632819712"}
+    assert {call.args[0] for call in downloader.download.call_args_list} == {
+        "https://i0.hdslb.com/bfs/static/toy/app/weiren/poster.jpg",
+        "https://i1.hdslb.com/bfs/face/author.jpg",
+    }
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.bilibili.com/toy/weiren",
+        "https://www.bilibili.com/toy/weiren/",
+        "https://www.bilibili.com/toy/weiren/index.html",
+        "https://www.bilibili.com/toy/weiren?from=share#comments",
+    ],
+)
+def test_bilibili_toy_url_variants_share_slug(url):
+    keyword, searched = BilibiliParser.search_url(url)
+    assert keyword == "bilibili.com/toy/"
+    assert searched.group("slug") == "weiren"
