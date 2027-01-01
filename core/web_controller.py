@@ -4,7 +4,6 @@ import asyncio
 import base64
 import hashlib
 import json
-import tomllib
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Hashable, Iterable
 from contextlib import aclosing
@@ -15,6 +14,7 @@ from pathlib import Path
 from time import monotonic, time
 from uuid import uuid4
 
+import tomllib
 from astrbot.api import logger
 from astrbot.api.star import Context
 from astrbot.api.web import (
@@ -61,6 +61,7 @@ from .models import (
 from .parsers import BaseParser
 from .public_api import serialize_post
 from .service import ParserService
+from .translate import TranslationService
 from .utils.counts import interaction_count_labels
 from .utils.gallery import iter_content_items
 from .utils.markdown import render_markdown
@@ -346,9 +347,17 @@ class SearchEntry:
 class WebController:
     """Adapt parser results to the AstrBot plugin view."""
 
-    def __init__(self, context: Context, config: PluginConfig, service: ParserService):
+    def __init__(
+        self,
+        context: Context,
+        config: PluginConfig,
+        service: ParserService,
+        *,
+        translator: TranslationService | None = None,
+    ):
         self.config = config
         self.service = service
+        self.translator = translator
         self.jobs: dict[str, ParseJob] = {}
         self._login_verifications: dict[str, object] = {}
         self._search_candidates: OrderedDict[str, SearchEntry] = OrderedDict()
@@ -732,7 +741,8 @@ class WebController:
                 "result": job.result,
                 "error": job.error,
                 "media": [item.to_payload() for item in job.items],
-                "translation_on_demand": bool(self.config.translate.enable),
+                "translation_on_demand": self.translator is not None
+                and bool(self.config.translate.enable),
             }
         )
 
@@ -818,7 +828,8 @@ class WebController:
                 "next_cursor": next_cursor,
                 "comment_count": page.total,
                 "first_page_only": page.first_page_only,
-                "translation_on_demand": bool(self.config.translate.enable),
+                "translation_on_demand": self.translator is not None
+                and bool(self.config.translate.enable),
             }
             feed.previous = (cursor, result)
             try:
@@ -853,13 +864,14 @@ class WebController:
     ) -> str | None:
         """Register parsed text that the view may translate on demand."""
         settings = self.config.translate
+        translator = self.translator
         if (
-            not settings.enable
+            translator is None
+            or not settings.enable
             or not text.strip()
             or len(text) > settings.max_input_chars
         ):
             return None
-        translator = self.service.translator
         if post_body is None and not translator.needs_translation(
             text, translator.target_language, source_language=source_language
         ):
@@ -878,7 +890,8 @@ class WebController:
 
     async def translate(self):
         """Translate registered texts for the parse job owner on demand."""
-        if not self.config.translate.enable:
+        translator = self.translator
+        if translator is None or not self.config.translate.enable:
             return error_response("translationDisabled", status_code=403)
         payload = await request.json(default={})
         if not isinstance(payload, dict):
@@ -914,7 +927,6 @@ class WebController:
         texts = {key: source.text for key, source in sources.items()}
         languages = {key: source.language_code for key, source in sources.items()}
         too_large = False
-        translator = self.service.translator
         if comment_batch:
             translations, too_large = await translator.translate_comments(
                 texts, source_languages=languages
@@ -1038,15 +1050,21 @@ class WebController:
 
             indexes = []
             cover_index = None
-            translator = self.service.translator
+            translator = self.translator
             post_texts = (
-                translator.post_texts(post) if self.config.translate.enable else {}
+                translator.post_texts(post)
+                if translator is not None and self.config.translate.enable
+                else {}
             )
             post_body = tuple(text for text, _ in post_texts.values())
-            translate_body = bool(post_body) and translator.needs_translation(
-                post_body,
-                translator.target_language,
-                source_language=post.language_code,
+            translate_body = (
+                translator is not None
+                and bool(post_body)
+                and translator.needs_translation(
+                    post_body,
+                    translator.target_language,
+                    source_language=post.language_code,
+                )
             )
             for content in post.contents or ():
                 if isinstance(content, GalleryContent):

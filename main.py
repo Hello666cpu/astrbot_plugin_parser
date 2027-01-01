@@ -23,6 +23,7 @@ from .core.parsers import QQChannelParser
 from .core.renderer import PostCardRenderer, SearchCandidateRenderer
 from .core.sender import MessageSender
 from .core.service import ParserService
+from .core.translate import TranslationService
 from .core.utils.arbiter import ArbiterContext, EmojiLikeArbiter
 from .core.utils.selection import SearchSelection, SearchSelectionManager
 from .core.utils.share import (
@@ -80,14 +81,19 @@ class ParserPlugin(Star):
         super().__init__(context)
         self.cfg = PluginConfig(config, context=context)
         self.service = ParserService(self.cfg)
+        self.translator = TranslationService(self.cfg)
         self.card_renderer = PostCardRenderer(self.cfg, self.service)
-        self.sender = MessageSender(self.cfg, self.service, self.card_renderer)
+        self.sender = MessageSender(
+            self.cfg, self.service, self.card_renderer, translator=self.translator
+        )
         self.search_renderer = SearchCandidateRenderer(self.cfg)
         self.search_selections = SearchSelectionManager(
             self.sender.recall_search_candidates
         )
         self.arbiter = EmojiLikeArbiter()
-        self.web_controller = WebController(context, self.cfg, self.service)
+        self.web_controller = WebController(
+            context, self.cfg, self.service, translator=self.translator
+        )
 
     async def initialize(self) -> None:
         """Start the parser service when AstrBot loads the plugin."""
@@ -101,9 +107,14 @@ class ParserPlugin(Star):
             registry.provide((MediaParser, MediaParserImpl(self.service)))
 
     async def terminate(self) -> None:
-        """Stop the parser service when AstrBot unloads the plugin."""
-        await self.web_controller.close()
-        await self.service.terminate()
+        """Close the plugin's WebUI, translation, and parser resources."""
+        try:
+            await self.web_controller.close()
+        finally:
+            try:
+                await self.translator.aclose()
+            finally:
+                await self.service.terminate()
 
     async def _compete(self, event: AiocqhttpMessageEvent) -> bool:
         """Run OneBot arbitration for a message with a supported link"""

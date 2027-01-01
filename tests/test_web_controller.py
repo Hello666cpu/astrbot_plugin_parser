@@ -8,10 +8,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from PIL import Image
-from starlette.datastructures import Headers, QueryParams
-from starlette.responses import FileResponse, StreamingResponse
-
 from astrbot.api.star import Context
 from astrbot.api.web import PluginRequest, bind_request_context
 from astrbot.core.config.astrbot_config import AstrBotConfig
@@ -50,6 +46,7 @@ from data.plugins.astrbot_plugin_parser.core.models import (
     VideoContent,
 )
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
+from data.plugins.astrbot_plugin_parser.core.translate import TranslationService
 from data.plugins.astrbot_plugin_parser.core.utils.media_files import (
     generate_file_name,
 )
@@ -58,6 +55,9 @@ from data.plugins.astrbot_plugin_parser.core.web_controller import (
     WebController,
 )
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+from PIL import Image
+from starlette.datastructures import Headers, QueryParams
+from starlette.responses import FileResponse, StreamingResponse
 
 
 def bind_request(payload: object = None, *, query: str = "", username: str = "owner"):
@@ -86,7 +86,10 @@ def bind_request(payload: object = None, *, query: str = "", username: str = "ow
 def controller(make_parser_config) -> WebController:
     config = make_parser_config("bilibili")
     config._plugin_name = "astrbot_plugin_parser"
-    return WebController(Mock(spec=Context), config, ParserService(config))
+    parser = ParserService(config)
+    return WebController(
+        Mock(spec=Context), config, parser, translator=TranslationService(config)
+    )
 
 
 @pytest.mark.asyncio
@@ -1550,7 +1553,7 @@ async def test_web_comment_batch_preserves_partial_translations_and_reuses_cache
         '"1":{"text":"缺少语言"},'
         '"99":{"language_code":"en","text":"不属于本次请求"}}'
     )
-    translator = controller.service.translator
+    translator = controller.translator
     monkeypatch.setattr(translator, "_get_provider", AsyncMock(return_value=provider))
     post = Post(
         Platform("x", "X"),
@@ -1628,7 +1631,7 @@ async def test_web_checks_each_post_body_before_registering_its_blocks(
     controller.config.translate.enable = True
     provider = _TranslationProvider()
     monkeypatch.setattr(
-        controller.service.translator, "_get_provider", AsyncMock(return_value=provider)
+        controller.translator, "_get_provider", AsyncMock(return_value=provider)
     )
     platform = Platform("x", "X")
     mixed_block = TextContent("解析结果也会保留原始 URL")
@@ -1671,7 +1674,7 @@ async def test_web_translate_registered_text_and_reuses_cache(controller, monkey
     controller.config.translate.card_auto = False
     provider = _TranslationProvider()
     monkeypatch.setattr(
-        controller.service.translator,
+        controller.translator,
         "_get_provider",
         AsyncMock(return_value=provider),
     )
@@ -1740,7 +1743,7 @@ async def test_web_translate_guards_disabled_owner_and_unregistered_text(
 ):
     provider = _TranslationProvider()
     monkeypatch.setattr(
-        controller.service.translator,
+        controller.translator,
         "_get_provider",
         AsyncMock(return_value=provider),
     )
@@ -1803,7 +1806,7 @@ async def test_web_registers_chinese_text_for_non_chinese_target(
         '{"language_code":"zh-Hant-TW","text":"Hello world"}'
     )
     monkeypatch.setattr(
-        controller.service.translator,
+        controller.translator,
         "_get_provider",
         AsyncMock(return_value=provider),
     )
