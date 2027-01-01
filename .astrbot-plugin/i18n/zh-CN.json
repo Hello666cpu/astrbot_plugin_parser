@@ -147,6 +147,7 @@
       "searchFinished": "没有更多搜索结果",
       "searchPlays": "次播放",
       "searchFailed": "搜索失败，请稍后重试",
+      "searchLoginRequired": "搜索需要登录，请先在平台管理中配置 Cookie 或扫码登录",
       "startVerification": "重新打开验证",
       "verificationFailed": "验证未通过，请重试"
     }

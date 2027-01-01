@@ -147,6 +147,7 @@
       "searchFinished": "No more results",
       "searchPlays": "plays",
       "searchFailed": "Search failed. Try again shortly.",
+      "searchLoginRequired": "Search requires sign-in. Configure a Cookie or sign in from Platform management first.",
       "startVerification": "Reopen verification",
       "verificationFailed": "Verification failed. Try again."
     }
