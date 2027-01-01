@@ -10,6 +10,7 @@ from sys import platform as sys_platform
 from typing import ClassVar
 from urllib.parse import urlparse
 
+from aiohttp import ClientError, ClientResponseError
 from bilibili_api import (
     Credential,
     get_selected_client,
@@ -94,6 +95,10 @@ _TOY_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTA
 _BILIBILI_IMAGE_HOSTS = frozenset(
     {"i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com"}
 )
+_TOY_TRANSIENT_API_CODES = frozenset(
+    {-412, -500, -502, -503, -504, -509, -799}
+)
+_TOY_RETRYABLE_HTTP_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 
 
 def _bilibili_image_url(value: object) -> str | None:
@@ -109,10 +114,15 @@ def _bilibili_image_url(value: object) -> str | None:
         parts = urlparse(url)
     except ValueError:
         return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
     if (
         parts.scheme != "https"
         or parts.username
         or parts.password
+        or port not in {None, 443}
         or (parts.hostname or "").lower() not in _BILIBILI_IMAGE_HOSTS
     ):
         return None
@@ -194,6 +204,13 @@ class BilibiliParser(BaseParser):
             config, headers=self.headers, proxy=self.proxy
         )
         self._resources.push_async_callback(self.downloader.close)
+        self.toy_image_downloader = AiohttpDownloader(
+            config,
+            headers=self.headers,
+            proxy=self.proxy,
+            trusted_hosts=tuple(sorted(_BILIBILI_IMAGE_HOSTS)),
+        )
+        self._resources.push_async_callback(self.toy_image_downloader.close)
         self.api_client = BilibiliApiClient(
             lambda: self.session,
             self.login,
@@ -356,8 +373,9 @@ class BilibiliParser(BaseParser):
         allow_redirects: bool = True,
         json_body: bool = False,
     ) -> object:
-        retry_times = max(1, int(self.cfg.network.download_retry_times))
-        for attempt in range(1, retry_times + 1):
+        retries = max(0, int(self.cfg.network.download_retry_times))
+        attempts = retries + 1
+        for attempt in range(1, attempts + 1):
             try:
                 async with self.session.get(
                     url,
@@ -367,15 +385,46 @@ class BilibiliParser(BaseParser):
                 ) as response:
                     response.raise_for_status()
                     if json_body:
-                        return await response.json(content_type=None)
+                        payload = await response.json(content_type=None)
+                        code = (
+                            payload.get("code")
+                            if isinstance(payload, dict)
+                            else None
+                        )
+                        if code in _TOY_TRANSIENT_API_CODES:
+                            if attempt >= attempts:
+                                return payload
+                            logger.warning(
+                                "Bilibili Toy API returned transient code=%s "
+                                "(%s/%s)",
+                                code,
+                                attempt,
+                                attempts,
+                            )
+                            await asyncio.sleep(attempt)
+                            continue
+                        return payload
                     return await response.text()
-            except Exception as exc:
-                if attempt >= retry_times:
+            except ClientResponseError as exc:
+                if (
+                    exc.status not in _TOY_RETRYABLE_HTTP_STATUSES
+                    or attempt >= attempts
+                ):
+                    raise
+                logger.warning(
+                    "Bilibili Toy request failed (%s/%s): HTTP %s",
+                    attempt,
+                    attempts,
+                    exc.status,
+                )
+                await asyncio.sleep(attempt)
+            except (ClientError, TimeoutError) as exc:
+                if attempt >= attempts:
                     raise
                 logger.warning(
                     "Bilibili Toy request failed (%s/%s): %s",
                     attempt,
-                    retry_times,
+                    attempts,
                     exc,
                 )
                 await asyncio.sleep(attempt)
@@ -448,7 +497,7 @@ class BilibiliParser(BaseParser):
                 if width and height:
                     dimensions = (width, height)
             image = ImageContent(
-                self.downloader.download(poster_url, default_suffix=suffix),
+                self.toy_image_downloader.download(poster_url, default_suffix=suffix),
                 dimensions=dimensions,
             )
 
@@ -461,6 +510,7 @@ class BilibiliParser(BaseParser):
                     name,
                     _bilibili_image_url(author_info.get("face")) or "",
                     parse_count(author_info.get("mid")) or 0,
+                    downloader=self.toy_image_downloader,
                 )
 
         dyn_stat = data.get("dyn_stat")
@@ -652,10 +702,18 @@ class BilibiliParser(BaseParser):
             },
         )
 
-    def _build_author(self, name: str, avatar_url: str, mid: int) -> Author:
+    def _build_author(
+        self,
+        name: str,
+        avatar_url: str,
+        mid: int,
+        *,
+        downloader: AiohttpDownloader | None = None,
+    ) -> Author:
+        media_downloader = downloader or self.downloader
         return Author(
             name,
-            avatar=self.downloader.download(avatar_url, default_suffix=".jpg")
+            avatar=media_downloader.download(avatar_url, default_suffix=".jpg")
             if avatar_url
             else None,
             source_id=str(mid) if mid > 0 else None,

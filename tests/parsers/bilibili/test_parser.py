@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, call
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from aiohttp import ClientConnectionError, ClientResponseError
 from bilibili_api import favorite_list, live
 from bilibili_api.comment import CommentResourceType, OrderType
 from bilibili_api.dynamic import Dynamic
@@ -1084,6 +1085,7 @@ async def test_bilibili_toy_returns_metadata_and_play_link(
     parser = make_parser(
         BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
     )
+    parser.downloader = Mock()
     url = CASES["bilibili"]["toy"].url
     html = (
         "<title>伪人：异常收容档案</title>"
@@ -1143,6 +1145,7 @@ async def test_bilibili_toy_returns_metadata_and_play_link(
         "https://i0.hdslb.com/bfs/static/toy/app/weiren/poster.jpg",
         "https://i1.hdslb.com/bfs/face/author.jpg",
     }
+    parser.downloader.download.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1285,9 +1288,13 @@ async def test_bilibili_toy_retries_transient_requests(
     sleep = AsyncMock()
     monkeypatch.setattr(bilibili_module.asyncio, "sleep", sleep)
     failed_page = response(status=503)
-    failed_page.raise_for_status.side_effect = RuntimeError("page unavailable")
+    failed_page.raise_for_status.side_effect = ClientResponseError(
+        request_info=Mock(), history=(), status=503
+    )
     failed_detail = response(status=502)
-    failed_detail.raise_for_status.side_effect = RuntimeError("detail unavailable")
+    failed_detail.raise_for_status.side_effect = ClientResponseError(
+        request_info=Mock(), history=(), status=502
+    )
     html = "<script>window.__TOY_META__={toy_id:42};</script>"
     payload = {"code": 0, "data": {"title": "Toy"}}
     http.get.side_effect = [
@@ -1301,6 +1308,144 @@ async def test_bilibili_toy_retries_transient_requests(
 
     assert result.title == "Toy"
     assert [call.args[0] for call in sleep.await_args_list] == [1, 1]
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_uses_configured_final_retry(
+    make_parser, http, response, monkeypatch
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    parser.cfg.network.download_retry_times = 2
+    sleep = AsyncMock()
+    monkeypatch.setattr(bilibili_module.asyncio, "sleep", sleep)
+    failed_page = response(status=503)
+    failed_page.raise_for_status.side_effect = ClientResponseError(
+        request_info=Mock(), history=(), status=503
+    )
+    html = "<script>window.__TOY_META__={toy_id:42};</script>"
+    payload = {"code": 0, "data": {"title": "Toy"}}
+    http.get.side_effect = [
+        ClientConnectionError("connection reset"),
+        failed_page,
+        response(html=html),
+        response(payload),
+    ]
+
+    result = await parser.parse(*parser.search_url(CASES["bilibili"]["toy"].url))
+
+    assert result.title == "Toy"
+    assert http.get.call_count == 4
+    assert [call.args[0] for call in sleep.await_args_list] == [1, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 403, 404])
+async def test_bilibili_toy_does_not_retry_permanent_http_errors(
+    make_parser, http, response, monkeypatch, status
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    parser.cfg.network.download_retry_times = 2
+    sleep = AsyncMock()
+    monkeypatch.setattr(bilibili_module.asyncio, "sleep", sleep)
+    failed_page = response(status=status)
+    failed_page.raise_for_status.side_effect = ClientResponseError(
+        request_info=Mock(), history=(), status=status
+    )
+    http.get.side_effect = [failed_page]
+
+    with pytest.raises(ClientResponseError):
+        await parser.parse(*parser.search_url(CASES["bilibili"]["toy"].url))
+
+    assert http.get.call_count == 1
+    sleep.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_retries_transient_api_code(
+    make_parser, http, response, monkeypatch
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    parser.cfg.network.download_retry_times = 2
+    sleep = AsyncMock()
+    monkeypatch.setattr(bilibili_module.asyncio, "sleep", sleep)
+    html = "<script>window.__TOY_META__={toy_id:42};</script>"
+    transient = {"code": -509, "message": "too many requests"}
+    payload = {"code": 0, "data": {"title": "Toy"}}
+    http.get.side_effect = [
+        response(html=html),
+        response(transient),
+        response({"code": -412, "message": "request blocked"}),
+        response(payload),
+    ]
+
+    result = await parser.parse(*parser.search_url(CASES["bilibili"]["toy"].url))
+
+    assert result.title == "Toy"
+    assert http.get.call_count == 4
+    assert [call.args[0] for call in sleep.await_args_list] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_transient_api_code_exhausts_retries(
+    make_parser, http, response, monkeypatch
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    parser.cfg.network.download_retry_times = 1
+    sleep = AsyncMock()
+    monkeypatch.setattr(bilibili_module.asyncio, "sleep", sleep)
+    html = "<script>window.__TOY_META__={toy_id:42};</script>"
+    transient = {"code": -503, "message": "service busy"}
+    http.get.side_effect = [
+        response(html=html),
+        response(transient),
+        response(transient),
+    ]
+
+    with pytest.raises(ContentUnavailableError, match="未返回 Toy 信息"):
+        await parser.parse(*parser.search_url(CASES["bilibili"]["toy"].url))
+
+    assert http.get.call_count == 3
+    assert [call.args[0] for call in sleep.await_args_list] == [1]
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_images_use_host_restricted_downloader(
+    make_parser_config, monkeypatch
+):
+    calls = []
+
+    class StubDownloader:
+        def __init__(self, *args, **kwargs):
+            calls.append(kwargs)
+
+        def download(self, *args, **kwargs):
+            raise AssertionError("not called")
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(bilibili_module, "AiohttpDownloader", StubDownloader)
+    parser = BilibiliParser(
+        make_parser_config(
+            "bilibili", video_quality="_720P", video_codec_list=["AVC"]
+        )
+    )
+    try:
+        restricted = [call for call in calls if "trusted_hosts" in call]
+        assert len(restricted) == 1
+        assert set(restricted[0]["trusted_hosts"]) == set(
+            bilibili_module._BILIBILI_IMAGE_HOSTS
+        )
+    finally:
+        await parser.close_session()
 
 
 @pytest.mark.parametrize(
