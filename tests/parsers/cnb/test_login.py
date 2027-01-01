@@ -8,6 +8,7 @@ import pytest
 from data.plugins.astrbot_plugin_parser.core.login.base import (
     LoginPollState,
     PlatformLoginError,
+    PlatformTransientLoginError,
     PlatformUser,
 )
 from data.plugins.astrbot_plugin_parser.core.login.qr import (
@@ -116,19 +117,24 @@ async def test_cnb_login_polls_scan_confirm_and_saves_cookies(make_parser_config
                     "cnb_session=session-secret; Path=/; HttpOnly; Secure",
                 ),
                 ("Set-Cookie", "csrftoken=csrf-secret; Path=/; Secure"),
-                (
-                    "Set-Cookie",
-                    "foreign=skip; Domain=example.com; Path=/",
-                ),
             ]
         return _json_response(request, body, headers=headers)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         provider = CNBLoginProvider(make_parser_config("cnb"), client=client)
         challenge = await provider.create_qr_challenge()
+        client.cookies.set("foreign", "skip", domain="example.com", path="/")
+        assert any(
+            cookie.name == "foreign" and cookie.value == "skip"
+            for cookie in client.cookies.jar
+        )
         waiting = await provider.poll_qr_status(challenge.session_key)
         scanned = await provider.poll_qr_status(challenge.session_key)
         success = await provider.poll_qr_status(challenge.session_key)
+        assert any(
+            cookie.name == "foreign" and cookie.value == "skip"
+            for cookie in client.cookies.jar
+        )
 
     assert waiting.state == LoginPollState.WAITING
     assert scanned.state == LoginPollState.SCANNED
@@ -228,6 +234,38 @@ async def test_cnb_login_surfaces_poll_errors(
         provider = CNBLoginProvider(make_parser_config("cnb"), client=client)
         challenge = await provider.create_qr_challenge()
         with pytest.raises(PlatformLoginError, match=match):
+            await provider.poll_qr_status(challenge.session_key)
+
+
+@pytest.mark.asyncio
+async def test_cnb_login_marks_transient_poll_errors_for_retry(make_parser_config):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/login/state":
+            return _challenge_response(request)
+        return httpx.Response(
+            502,
+            request=request,
+            json={"errcode": 5000, "errmsg": "bad gateway"},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = CNBLoginProvider(make_parser_config("cnb"), client=client)
+        challenge = await provider.create_qr_challenge()
+        with pytest.raises(PlatformTransientLoginError, match="暂时不可用"):
+            await provider.poll_qr_status(challenge.session_key)
+
+
+@pytest.mark.asyncio
+async def test_cnb_login_marks_network_errors_as_transient(make_parser_config):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/login/state":
+            return _challenge_response(request)
+        raise httpx.ConnectError("offline", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = CNBLoginProvider(make_parser_config("cnb"), client=client)
+        challenge = await provider.create_qr_challenge()
+        with pytest.raises(PlatformTransientLoginError, match="请求失败"):
             await provider.poll_qr_status(challenge.session_key)
 
 
@@ -338,9 +376,20 @@ async def test_cnb_login_check_validates_cookie_header_and_netscape(
             "# Netscape HTTP Cookie File",
             ".cnb.cool\tTRUE\t/\tTRUE\t0\tcnb_session\tvalid",
             ".cnb.cool\tTRUE\t/\tTRUE\t0\tcsrftoken\tcsrf-secret",
+            ".example.com\tTRUE\t/\tTRUE\t0\tforeign\tsecret",
+            ".cnb.cool\tTRUE\t/\tTRUE\t1\texpired\texpired-secret",
+            ".cnb.cool\tTRUE\t/admin\tTRUE\t0\tother_path\tpath-secret",
         )
     )
     assert await parser.check_login(raw) is True
+    foreign_only = "\n".join(
+        (
+            "# Netscape HTTP Cookie File",
+            ".example.com\tTRUE\t/\tTRUE\t0\tforeign\tsecret",
+            ".cnb.cool\tTRUE\t/\tTRUE\t1\texpired\texpired-secret",
+        )
+    )
+    assert await parser.check_login(foreign_only) is False
 
     assert seen == [
         "cnb_session=valid",
@@ -364,3 +413,9 @@ async def test_cnb_login_check_returns_false_for_rejected_and_none_for_unknown(
 
     monkeypatch.setattr(CNBLoginProvider, "get_current_user", fake_unknown)
     assert await parser.check_login("cnb_session=unknown") is None
+
+    async def fake_transient(self, cookie_header):
+        raise PlatformTransientLoginError("CNB 登录服务请求失败，请稍后重试。")
+
+    monkeypatch.setattr(CNBLoginProvider, "get_current_user", fake_transient)
+    assert await parser.check_login("cnb_session=valid") is None

@@ -10,6 +10,7 @@
 - CNB 私有仓库的 Issue 和 Pull Request 解析会从网页 `__NEXT_DATA__` 读取登录账号水印，WebUI 预览和聊天信息卡按斜向平铺显示水印；公开仓库或水印关闭时不显示，配置 Cookie 时页面读取失败或缺少可见性会拒绝解析（fail-closed），公开接口新增可选 `watermark` 字段。
 - CNB Issue、Pull Request、评论、审查和行内审查评论的作者信息优先依据 `author_user_context`/`author_meta` 中的 `npc.name` 识别 NPC，显示为“名称 NPC”，不再误用底层的普通账号头像和昵称；CodeBuddy NPC 使用网页配置中的昵称和 `/ai/{channel}/avatar` 头像，OCI NPC 使用 `npc.avatar` 对应的仓库原始文件地址；仅带 `npc.work_mode` 的普通用户不会被标记为 NPC。
 - CNB 私有仓库的 Issue 和 Pull Request 解析新增二次确认：通过网页 `__NEXT_DATA__` 的 `slugVisibility` 识别 Private/Internal（存在非空水印时同样按私密处理）。聊天中收到私密链接时先提示确认，仅发起者在 120 秒内回复「确认」后才发送解析结果，回复「取消」则放弃；聊天机器人解析工具同样先请求确认。WebUI 解析任务在返回结果前进入待确认状态，确认后才生成预览并加载媒体，取消则删除任务；公开仓库解析不受影响。
+- 修复 CNB 网页扫码登录的 Cookie 校验未按域名、路径、安全属性和过期时间筛选，可能将无关 Cookie 发送到 CNB；登录失败事件丢失平台错误详情；轮询遇到临时网络错误或 HTTP 5xx 时直接终止登录的问题。临时错误现在会在二维码有效期内有界退避重试，永久性协议错误仍立即失败并显示原因。
 - 博客园支持关键词搜索公开文章，通过官方搜索页按整页返回标题、摘要、作者、发布时间、推荐数、评论数和浏览量；搜索页要求人机验证时可在平台配置填写含 `zzk-captcha` 的浏览器 Cookie，搜索仅发送该验证 Cookie。文章解析兼容 `/p/{id|slug}.html`、`/articles/{id}.html` 和 `/archive/yyyy/mm/dd/{id}.html` 链接。
 - B 站新增 Toy 互动作品链接解析，支持 `bilibili.com/toy/<slug>` 页面，读取标题、封面、作者、发布时间、游玩量和互动数据，并在正文附上作品游玩链接；封面与头像仅从白名单 B 站图片域名下载，且每次重定向均校验可信主机，公开页面和详情请求仅对瞬时网络、HTTP 与 API 错误按配置次数重试并退避。
 - 新增 Wallpaper（Steam 创意工坊 AppID `431960`）解析与搜索支持（默认关闭）。支持免登录按相关性搜索公开壁纸、详情预览、评论与 WebUI 评论翻页；可选开启本体下载并支持 Steam 扫码登录、纯 Python CM/CDN 下载（视频按需加载）与 Scene `.pkg`/`.tex` 解包。
