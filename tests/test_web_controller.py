@@ -148,6 +148,59 @@ async def test_platform_config_persists_cookies_and_switches_live(
 
 
 @pytest.mark.asyncio
+async def test_platform_config_persists_login_type(
+    controller: WebController, tmp_path: Path
+):
+    defaults = {
+        "parsers_template": [
+            {
+                "__template_key": "csdn",
+                "enable": True,
+                "cookies": "",
+                "login_type": "wechat",
+            }
+        ]
+    }
+    path = str(tmp_path / "parser_config.json")
+    stored = AstrBotConfig(path, default_config=defaults)
+    controller.config.parser = ParserConfig(stored["parsers_template"])
+    controller.config.save_config = stored.save_config
+    service = controller.service
+    await service.initialize()
+    try:
+        with bind_request({"platform": "csdn", "login_type": "app"}):
+            response = await controller.save_platform_config()
+        assert response.status_code == 200
+        data = json.loads(bytes(response.body))
+        assert data["login_type"] == "app"
+        assert data["login_types"] == ["wechat", "app"]
+        saved = AstrBotConfig(path, default_config=defaults)["parsers_template"][0]
+        assert saved["login_type"] == "app"
+
+        with bind_request({"platform": "csdn", "login_type": "qq"}):
+            response = await controller.save_platform_config()
+        assert response.status_code == 400
+        with bind_request(
+            {"platform": "csdn", "login_type": "app", "cookies": "UserToken=1"}
+        ):
+            response = await controller.save_platform_config()
+        assert response.status_code == 400
+        assert controller.config.parser.csdn.login_type == "app"
+
+        with bind_request({"platform": "bilibili", "login_type": "app"}):
+            response = await controller.save_platform_config()
+        assert response.status_code == 400
+
+        controller.config.save_config = Mock(side_effect=OSError("Disk full"))
+        with bind_request({"platform": "csdn", "login_type": "wechat"}):
+            response = await controller.save_platform_config()
+        assert response.status_code == 500
+        assert controller.config.parser.csdn.login_type == "app"
+    finally:
+        await service.terminate()
+
+
+@pytest.mark.asyncio
 async def test_failed_platform_updates_keep_existing_configuration(
     controller: WebController, monkeypatch: pytest.MonkeyPatch
 ):

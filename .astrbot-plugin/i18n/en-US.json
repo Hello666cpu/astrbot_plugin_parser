@@ -15,6 +15,11 @@
       "result": "Result",
       "close": "Close",
       "login": "QR sign-in",
+      "loginModeLabel": "QR sign-in method",
+      "loginTypes": {
+        "wechat": "WeChat sign-in",
+        "app": "CSDN app sign-in"
+      },
       "platformManagement": "Platform management",
       "platformDisabled": "Disabled",
       "enablePlatform": "Off. Click to enable.",
@@ -112,7 +117,11 @@
         "browser_cookie_required": "Return to Platform management and configure a Cookie from the platform's website.",
         "starting": "Generating QR code…",
         "qr_ready": "Scan with the platform app.",
+        "qr_ready_wechat": "Scan with WeChat to sign in.",
+        "qr_ready_app": "Scan with the CSDN app to sign in.",
         "scanned": "Scanned. Confirm in the app.",
+        "scanned_wechat": "Scanned. Confirm in WeChat.",
+        "scanned_app": "Scanned. Confirm in the CSDN app.",
         "success": "Signed in.",
         "expired": "The QR code expired.",
         "timeout": "Sign-in timed out.",

@@ -71,6 +71,7 @@ _SEARCH_THUMBNAIL_TIMEOUT = 5
 _MAX_SEARCH_CANDIDATES = 768
 _MAX_TRANSLATION_SOURCES = 4096
 _MAX_TRANSLATION_KEYS = 64
+_PLATFORM_LOGIN_TYPES = {"csdn": ("wechat", "app")}
 
 _MEDIA_TYPES = {
     AudioContent: "audio",
@@ -433,6 +434,11 @@ class WebController:
         name = platform.name
         configured = name in self.config.parser.platforms()
         item = getattr(self.config.parser, name) if configured else None
+        login_types = (
+            list(_PLATFORM_LOGIN_TYPES.get(name, ()))
+            if item is not None and "login_type" in item.raw_data()
+            else []
+        )
         return {
             **asdict(platform),
             "can_login": any(
@@ -451,6 +457,10 @@ class WebController:
                     "can_configure": configured,
                     "can_configure_cookies": item is not None
                     and "cookies" in item.raw_data(),
+                    "login_type": (item.login_type or login_types[0])
+                    if login_types
+                    else None,
+                    "login_types": login_types,
                 }
                 if managed
                 else {}
@@ -496,6 +506,21 @@ class WebController:
                 ):
                     return error_response("invalidCookie", status_code=400)
                 self.service.set_platform_cookies(name, cookies.strip())
+            elif payload.keys() == {"platform", "login_type"}:
+                item = getattr(self.config.parser, name)
+                login_types = _PLATFORM_LOGIN_TYPES.get(name, ())
+                login_type = payload["login_type"]
+                if not login_types or "login_type" not in item.raw_data():
+                    return error_response("unsupported", status_code=400)
+                if not isinstance(login_type, str) or login_type not in login_types:
+                    return error_response("invalidInput", status_code=400)
+                previous = item.login_type
+                item.login_type = login_type
+                try:
+                    self.config.save_config()
+                except Exception:
+                    item.login_type = previous
+                    raise
             else:
                 return error_response("invalidInput", status_code=400)
         except Exception as exc:

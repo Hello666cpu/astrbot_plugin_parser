@@ -51,6 +51,10 @@ export function setPlatformCookies(platform, cookies) {
   return bridge.apiPost("platforms/config", { platform, cookies });
 }
 
+export function setPlatformLoginType(platform, loginType) {
+  return bridge.apiPost("platforms/config", { platform, login_type: loginType });
+}
+
 export function checkLogin(platform) {
   return bridge.apiPost("login/check", { platform });
 }

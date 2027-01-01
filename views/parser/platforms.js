@@ -3,6 +3,7 @@ import {
   listPlatforms,
   setPlatformCookies,
   setPlatformEnabled,
+  setPlatformLoginType,
   submitLoginVerification,
   subscribeLogin,
   unsubscribeLogin,
@@ -22,6 +23,7 @@ export function setupPlatformManagement(onPlatformsChanged) {
   const saveCookie = byId("save-cookie");
   const closeCookie = byId("close-cookie");
   const loginDialog = byId("login-dialog");
+  const loginModes = byId("login-modes");
   const stage = byId("login-stage");
   const placeholder = byId("login-placeholder");
   const qr = byId("qr");
@@ -35,6 +37,8 @@ export function setupPlatformManagement(onPlatformsChanged) {
   let cookiePlatform;
   let loginPlatform;
   let loginStatus = "starting";
+  let loginMode = "";
+  let modeSwitching = false;
   let loginMessageText = "";
   let activeVerification;
   let verificationHandle;
@@ -56,6 +60,30 @@ export function setupPlatformManagement(onPlatformsChanged) {
     cookieError.hidden = !key;
     cookieError.dataset.i18n = key || "";
     cookieError.textContent = key ? t(key) : "";
+  }
+
+  function modeLabel(mode) {
+    return t(`loginTypes.${mode}`, mode);
+  }
+
+  function renderLoginModes() {
+    const modes = Array.isArray(loginPlatform?.login_types) ? loginPlatform.login_types : [];
+    loginModes.replaceChildren();
+    loginModes.hidden = modes.length < 2;
+    if (modes.length < 2) return;
+    loginModes.setAttribute("aria-label", t("loginModeLabel"));
+    for (const mode of modes) {
+      const button = makeElement("button", "login-mode", modeLabel(mode));
+      button.type = "button";
+      button.dataset.loginType = mode;
+      button.setAttribute("aria-pressed", String(mode === loginMode));
+      button.disabled = modeSwitching;
+      button.addEventListener("click", () => {
+        if (loginMode === mode || modeSwitching) return;
+        void switchLoginMode(mode);
+      });
+      loginModes.append(button);
+    }
   }
 
   function cleanupVerification() {
@@ -293,7 +321,12 @@ export function setupPlatformManagement(onPlatformsChanged) {
 
   function updateLogin() {
     byId("login-title").textContent = `${loginPlatform.display_name} · ${t("login")}`;
-    loginMessage.textContent = loginMessageText || t(`loginStates.${loginStatus}`);
+    const statusKey = (loginStatus === "qr_ready" || loginStatus === "scanned") && loginMode
+      ? `loginStates.${loginStatus}_${loginMode}`
+      : "";
+    loginMessage.textContent = loginMessageText || (statusKey
+      ? t(statusKey, t(`loginStates.${loginStatus}`))
+      : t(`loginStates.${loginStatus}`));
     loginMessage.dataset.state = loginStatus;
     const active = activeLoginStatuses.includes(loginStatus);
     const verifying = loginStatus === "verification_required"
@@ -315,9 +348,11 @@ export function setupPlatformManagement(onPlatformsChanged) {
     cleanupVerification();
     loginMessageText = "";
     if (subscription) {
-      unsubscribeLogin(subscription).catch(() => {});
+      const id = subscription;
       subscription = undefined;
+      return unsubscribeLogin(id).catch(() => {});
     }
+    return Promise.resolve();
   }
 
   async function startLogin() {
@@ -371,8 +406,48 @@ export function setupPlatformManagement(onPlatformsChanged) {
     }
   }
 
+  async function switchLoginMode(nextMode) {
+    if (!loginPlatform || modeSwitching) return;
+    const modes = Array.isArray(loginPlatform.login_types) ? loginPlatform.login_types : [];
+    if (!modes.includes(nextMode) || nextMode === loginMode) return;
+    const platform = loginPlatform;
+    modeSwitching = true;
+    loginStatus = "starting";
+    qr.hidden = true;
+    qr.removeAttribute("src");
+    await stopLogin();
+    if (!loginDialog.open || loginPlatform !== platform) return;
+    renderLoginModes();
+    updateLogin();
+    let updated;
+    try {
+      updated = await setPlatformLoginType(platform.name, nextMode);
+    } catch {
+      if (!loginDialog.open || loginPlatform !== platform) return;
+      modeSwitching = false;
+      loginStatus = "failed";
+      renderLoginModes();
+      updateLogin();
+      return;
+    }
+    if (!loginDialog.open || loginPlatform !== platform) return;
+    loginPlatform = { ...platform, ...updated };
+    loginMode = loginPlatform.login_type || nextMode;
+    replaceCard(loginPlatform);
+    modeSwitching = false;
+    renderLoginModes();
+    loginStatus = "starting";
+    qr.hidden = true;
+    qr.removeAttribute("src");
+    updateLogin();
+    void startLogin();
+  }
+
   function openLogin(item) {
     loginPlatform = item;
+    loginMode = item.login_type || (Array.isArray(item.login_types) ? item.login_types[0] || "" : "");
+    modeSwitching = false;
+    renderLoginModes();
     const brand = byId(`platform-card-${item.name}`).querySelector(".platform-brand");
     byId("login-brand").replaceChildren(brand.cloneNode(true));
     loginDialog.showModal();
@@ -558,6 +633,9 @@ export function setupPlatformManagement(onPlatformsChanged) {
   retry.addEventListener("click", startLogin);
   loginDialog.addEventListener("close", () => {
     stopLogin();
+    loginModes.replaceChildren();
+    loginModes.hidden = true;
+    modeSwitching = false;
     if (loginStatus === "success") {
       replaceCard(
         { ...loginPlatform, credential_status: "valid" },
