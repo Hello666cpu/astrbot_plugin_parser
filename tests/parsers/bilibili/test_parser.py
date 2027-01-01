@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, call
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from aiohttp import ClientConnectionError, ClientResponseError
 from bilibili_api import favorite_list, live
 from bilibili_api.comment import CommentResourceType, OrderType
 from bilibili_api.dynamic import Dynamic
@@ -20,6 +21,7 @@ from bilibili_api.video import (
 )
 
 from data.plugins.astrbot_plugin_parser.core.exception import (
+    ContentUnavailableError,
     DownloadException,
 )
 from data.plugins.astrbot_plugin_parser.core.models import (
@@ -1074,3 +1076,390 @@ async def test_bilibili_episode_returns_introduction(make_parser, http, response
     assert "Episode" in body_text(result)
     assert not contents_of_type(result, VideoContent)
     assert http.get.call_args.kwargs["params"] == {"ep_id": "812"}
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_returns_metadata_and_play_link(
+    make_parser, http, response, downloader
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    parser.downloader = Mock()
+    url = CASES["bilibili"]["toy"].url
+    html = (
+        "<title>伪人：异常收容档案</title>"
+        "<script>window.__TOY_META__={toy_id:58804632819712,"
+        "author_mid:7,room:false};</script>"
+    )
+    payload = {
+        "code": 0,
+        "data": {
+            "id": 58804632819712,
+            "title": "伪人：异常收容档案",
+            "poster_url": "https://i0.hdslb.com/bfs/static/toy/app/weiren/poster.jpg",
+            "poster_width": 1200,
+            "poster_height": 900,
+            "icon_url": "https://i0.hdslb.com/bfs/static/toy/app/weiren/icon.png",
+            "url": "https://www.bilibili.com/toy/weiren/index.html",
+            "category": "GAME",
+            "user_info": {
+                "mid": 7,
+                "name": "听装宇宙Official",
+                "face": "https://i1.hdslb.com/bfs/face/author.jpg",
+            },
+            "dyn_stat": {"like": 277, "favorite": 286, "comment": 66, "share": 0},
+            "stat": {"pv": 27461},
+            "ctime": 1700000000,
+            "mtime": 1700000100,
+        },
+    }
+    http.get.side_effect = [response(html=html), response(payload)]
+
+    result = await parser.parse(*parser.search_url(url))
+
+    assert result.source_id == "58804632819712"
+    assert result.url == url
+    assert result.title == "伪人：异常收容档案"
+    assert result.author is not None
+    assert result.author.name == "听装宇宙Official"
+    assert result.author.source_id == "7"
+    assert result.author.profile_url == "https://space.bilibili.com/7"
+    assert (result.timestamp, result.updated_at) == (1700000000, 1700000100)
+    assert result.view_count == 27461
+    assert result.like_count == 277
+    assert result.favorite_count == 286
+    assert result.comment_count == 66
+    assert result.share_count == 0
+    image, link = result.contents
+    assert isinstance(image, ImageContent)
+    assert image.source is downloader.download.return_value
+    assert image.dimensions == (1200, 900)
+    assert result.cover is image
+    assert isinstance(link, MarkdownContent)
+    assert link.text == "[在 B 站玩一玩](<https://www.bilibili.com/toy/weiren>)"
+    assert http.get.call_args_list[0].args == (url,)
+    assert http.get.call_args_list[1].args == ("https://api.bilibili.com/x/toy/detail",)
+    assert http.get.call_args_list[1].kwargs["params"] == {"id": "58804632819712"}
+    assert {call.args[0] for call in downloader.download.call_args_list} == {
+        "https://i0.hdslb.com/bfs/static/toy/app/weiren/poster.jpg",
+        "https://i1.hdslb.com/bfs/face/author.jpg",
+    }
+    parser.downloader.download.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_missing_id_raises(make_parser, http, response):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    http.get.side_effect = [response(html="<title>Missing</title>")]
+
+    with pytest.raises(ContentUnavailableError, match="作品 ID"):
+        await parser.parse(*parser.search_url(CASES["bilibili"]["toy"].url))
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_invalid_detail_raises(make_parser, http, response):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    html = "<script>window.__TOY_META__={toy_id:42};</script>"
+    http.get.side_effect = [
+        response(html=html),
+        response({"code": 404, "message": "not found"}),
+    ]
+
+    with pytest.raises(ContentUnavailableError, match="未返回 Toy 信息"):
+        await parser.parse(*parser.search_url(CASES["bilibili"]["toy"].url))
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_falls_back_to_html_title_and_icon(
+    make_parser, http, response, downloader
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    html = (
+        "<title> 回退标题 &amp; 更多 </title>"
+        "<script>window.__TOY_META__={toy_id:42};</script>"
+    )
+    payload = {
+        "code": 0,
+        "data": {
+            "title": "",
+            "poster_url": "",
+            "icon_url": "https://i2.hdslb.com/bfs/toy/icon.png",
+            "user_info": {
+                "mid": 7,
+                "name": "作者",
+                "face": "https://evil.example/avatar.jpg",
+            },
+        },
+    }
+    http.get.side_effect = [response(html=html), response(payload)]
+
+    result = await parser.parse(*parser.search_url(CASES["bilibili"]["toy"].url))
+
+    assert result.title == "回退标题 & 更多"
+    image, link = result.contents
+    assert isinstance(image, ImageContent)
+    assert image.dimensions is None
+    assert isinstance(link, MarkdownContent)
+    assert result.author is not None
+    assert result.author.name == "作者"
+    assert result.author.avatar is None
+    downloader.download.assert_called_once_with(
+        "https://i2.hdslb.com/bfs/toy/icon.png", default_suffix=".png"
+    )
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_protocol_relative_poster_keeps_dimensions(
+    make_parser, http, response, downloader
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    html = "<script>window.__TOY_META__={toy_id:42};</script>"
+    payload = {
+        "code": 0,
+        "data": {
+            "title": "Toy",
+            "poster_url": "//i0.hdslb.com/bfs/toy/poster.jpg",
+            "poster_width": 1200,
+            "poster_height": 900,
+        },
+    }
+    http.get.side_effect = [response(html=html), response(payload)]
+
+    result = await parser.parse(*parser.search_url(CASES["bilibili"]["toy"].url))
+
+    image = result.contents[0]
+    assert isinstance(image, ImageContent)
+    assert image.dimensions == (1200, 900)
+    downloader.download.assert_called_once_with(
+        "https://i0.hdslb.com/bfs/toy/poster.jpg", default_suffix=".jpg"
+    )
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_ignores_untrusted_image_hosts(
+    make_parser, http, response, downloader
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    html = "<script>window.__TOY_META__={toy_id:42};</script>"
+    payload = {
+        "code": 0,
+        "data": {
+            "title": "Toy",
+            "poster_url": "http://127.0.0.1/poster.jpg",
+            "icon_url": "https://evil.example/icon.png",
+            "user_info": {
+                "mid": 7,
+                "name": "作者",
+                "face": "https://i1.hdslb.com.evil.example/avatar.jpg",
+            },
+        },
+    }
+    http.get.side_effect = [response(html=html), response(payload)]
+
+    result = await parser.parse(*parser.search_url(CASES["bilibili"]["toy"].url))
+
+    assert result.cover is None
+    assert result.author is not None
+    assert result.author.avatar is None
+    assert len(result.contents) == 1
+    assert isinstance(result.contents[0], MarkdownContent)
+    downloader.download.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_retries_transient_requests(
+    make_parser, http, response, monkeypatch
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    parser.cfg.network.download_retry_times = 2
+    sleep = AsyncMock()
+    monkeypatch.setattr(bilibili_module.asyncio, "sleep", sleep)
+    failed_page = response(status=503)
+    failed_page.raise_for_status.side_effect = ClientResponseError(
+        request_info=Mock(), history=(), status=503
+    )
+    failed_detail = response(status=502)
+    failed_detail.raise_for_status.side_effect = ClientResponseError(
+        request_info=Mock(), history=(), status=502
+    )
+    html = "<script>window.__TOY_META__={toy_id:42};</script>"
+    payload = {"code": 0, "data": {"title": "Toy"}}
+    http.get.side_effect = [
+        failed_page,
+        response(html=html),
+        failed_detail,
+        response(payload),
+    ]
+
+    result = await parser.parse(*parser.search_url(CASES["bilibili"]["toy"].url))
+
+    assert result.title == "Toy"
+    assert [call.args[0] for call in sleep.await_args_list] == [1, 1]
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_uses_configured_final_retry(
+    make_parser, http, response, monkeypatch
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    parser.cfg.network.download_retry_times = 2
+    sleep = AsyncMock()
+    monkeypatch.setattr(bilibili_module.asyncio, "sleep", sleep)
+    failed_page = response(status=503)
+    failed_page.raise_for_status.side_effect = ClientResponseError(
+        request_info=Mock(), history=(), status=503
+    )
+    html = "<script>window.__TOY_META__={toy_id:42};</script>"
+    payload = {"code": 0, "data": {"title": "Toy"}}
+    http.get.side_effect = [
+        ClientConnectionError("connection reset"),
+        failed_page,
+        response(html=html),
+        response(payload),
+    ]
+
+    result = await parser.parse(*parser.search_url(CASES["bilibili"]["toy"].url))
+
+    assert result.title == "Toy"
+    assert http.get.call_count == 4
+    assert [call.args[0] for call in sleep.await_args_list] == [1, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 403, 404])
+async def test_bilibili_toy_does_not_retry_permanent_http_errors(
+    make_parser, http, response, monkeypatch, status
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    parser.cfg.network.download_retry_times = 2
+    sleep = AsyncMock()
+    monkeypatch.setattr(bilibili_module.asyncio, "sleep", sleep)
+    failed_page = response(status=status)
+    failed_page.raise_for_status.side_effect = ClientResponseError(
+        request_info=Mock(), history=(), status=status
+    )
+    http.get.side_effect = [failed_page]
+
+    with pytest.raises(ClientResponseError):
+        await parser.parse(*parser.search_url(CASES["bilibili"]["toy"].url))
+
+    assert http.get.call_count == 1
+    sleep.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_retries_transient_api_code(
+    make_parser, http, response, monkeypatch
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    parser.cfg.network.download_retry_times = 2
+    sleep = AsyncMock()
+    monkeypatch.setattr(bilibili_module.asyncio, "sleep", sleep)
+    html = "<script>window.__TOY_META__={toy_id:42};</script>"
+    transient = {"code": -509, "message": "too many requests"}
+    payload = {"code": 0, "data": {"title": "Toy"}}
+    http.get.side_effect = [
+        response(html=html),
+        response(transient),
+        response({"code": -412, "message": "request blocked"}),
+        response(payload),
+    ]
+
+    result = await parser.parse(*parser.search_url(CASES["bilibili"]["toy"].url))
+
+    assert result.title == "Toy"
+    assert http.get.call_count == 4
+    assert [call.args[0] for call in sleep.await_args_list] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_transient_api_code_exhausts_retries(
+    make_parser, http, response, monkeypatch
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    parser.cfg.network.download_retry_times = 1
+    sleep = AsyncMock()
+    monkeypatch.setattr(bilibili_module.asyncio, "sleep", sleep)
+    html = "<script>window.__TOY_META__={toy_id:42};</script>"
+    transient = {"code": -503, "message": "service busy"}
+    http.get.side_effect = [
+        response(html=html),
+        response(transient),
+        response(transient),
+    ]
+
+    with pytest.raises(ContentUnavailableError, match="未返回 Toy 信息"):
+        await parser.parse(*parser.search_url(CASES["bilibili"]["toy"].url))
+
+    assert http.get.call_count == 3
+    assert [call.args[0] for call in sleep.await_args_list] == [1]
+
+
+@pytest.mark.asyncio
+async def test_bilibili_toy_images_use_host_restricted_downloader(
+    make_parser_config, monkeypatch
+):
+    calls = []
+
+    class StubDownloader:
+        def __init__(self, *args, **kwargs):
+            calls.append(kwargs)
+
+        def download(self, *args, **kwargs):
+            raise AssertionError("not called")
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(bilibili_module, "AiohttpDownloader", StubDownloader)
+    parser = BilibiliParser(
+        make_parser_config(
+            "bilibili", video_quality="_720P", video_codec_list=["AVC"]
+        )
+    )
+    try:
+        restricted = [call for call in calls if "trusted_hosts" in call]
+        assert len(restricted) == 1
+        assert set(restricted[0]["trusted_hosts"]) == set(
+            bilibili_module._BILIBILI_IMAGE_HOSTS
+        )
+    finally:
+        await parser.close_session()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.bilibili.com/toy/weiren",
+        "https://www.bilibili.com/toy/weiren/",
+        "https://www.bilibili.com/toy/weiren/index.html",
+        "https://www.bilibili.com/toy/weiren?from=share#comments",
+        "https://www.bilibili.com/toy/weiren.",
+        "https://www.bilibili.com/toy/weiren,",
+    ],
+)
+def test_bilibili_toy_url_variants_share_slug(url):
+    keyword, searched = BilibiliParser.search_url(url)
+    assert keyword == "bilibili.com/toy/"
+    assert searched.group("slug") == "weiren"

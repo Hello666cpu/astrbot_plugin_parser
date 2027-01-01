@@ -1,13 +1,16 @@
 import asyncio
+import re
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import replace
+from html import unescape
 from itertools import chain
 from re import Match
 from sys import platform as sys_platform
 from typing import ClassVar
 from urllib.parse import urlparse
 
+from aiohttp import ClientError, ClientResponseError
 from bilibili_api import (
     Credential,
     get_selected_client,
@@ -85,6 +88,45 @@ _VIDEO_PAGE_QUERY = (
 )
 _COMMENT_MEDIA_DOMAINS = ("hdslb.com", "bilibili.com")
 _LIVE_PHOTO_DOMAINS = (*_COMMENT_MEDIA_DOMAINS, "bilivideo.com", "bilivideo.cn")
+_TOY_ID_RE = re.compile(
+    r"__TOY_META__\s*=\s*\{[^}]*\b[\"']?toy_id[\"']?\s*:\s*(\d+)"
+)
+_TOY_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_BILIBILI_IMAGE_HOSTS = frozenset(
+    {"i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com"}
+)
+_TOY_TRANSIENT_API_CODES = frozenset(
+    {-412, -500, -502, -503, -504, -509, -799}
+)
+_TOY_RETRYABLE_HTTP_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+
+def _bilibili_image_url(value: object) -> str | None:
+    """Return an HTTPS Bilibili image URL from a safe allowlist, else None."""
+    if not isinstance(value, str):
+        return None
+    url = value.strip()
+    if not url:
+        return None
+    if url.startswith("//"):
+        url = f"https:{url}"
+    try:
+        parts = urlparse(url)
+    except ValueError:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if (
+        parts.scheme != "https"
+        or parts.username
+        or parts.password
+        or port not in {None, 443}
+        or (parts.hostname or "").lower() not in _BILIBILI_IMAGE_HOSTS
+    ):
+        return None
+    return url
 
 
 def _is_pcdn_url(url: str) -> bool:
@@ -162,6 +204,13 @@ class BilibiliParser(BaseParser):
             config, headers=self.headers, proxy=self.proxy
         )
         self._resources.push_async_callback(self.downloader.close)
+        self.toy_image_downloader = AiohttpDownloader(
+            config,
+            headers=self.headers,
+            proxy=self.proxy,
+            trusted_hosts=tuple(sorted(_BILIBILI_IMAGE_HOSTS)),
+        )
+        self._resources.push_async_callback(self.toy_image_downloader.close)
         self.api_client = BilibiliApiClient(
             lambda: self.session,
             self.login,
@@ -304,6 +353,192 @@ class BilibiliParser(BaseParser):
             url=url,
             title=str(data.get("season_title") or data.get("title") or "B站影视"),
             contents=contents,
+        )
+
+    @handle(
+        "bilibili.com/toy/",
+        r"(?<![\w.@/-])(?:https?://)?(?:www\.)?bilibili\.com/toy/"
+        r"(?P<slug>[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])",
+    )
+    async def _parse_toy(self, searched: Match[str]) -> Post:
+        """解析 Toy 互动作品信息。"""
+        return await self.parse_toy(searched.group("slug"))
+
+    async def _request_toy(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str],
+        params: dict[str, str] | None = None,
+        allow_redirects: bool = True,
+        json_body: bool = False,
+    ) -> object:
+        retries = max(0, int(self.cfg.network.download_retry_times))
+        attempts = retries + 1
+        for attempt in range(1, attempts + 1):
+            try:
+                async with self.session.get(
+                    url,
+                    headers=headers,
+                    params=params,
+                    allow_redirects=allow_redirects,
+                ) as response:
+                    response.raise_for_status()
+                    if json_body:
+                        payload = await response.json(content_type=None)
+                        code = (
+                            payload.get("code")
+                            if isinstance(payload, dict)
+                            else None
+                        )
+                        if code in _TOY_TRANSIENT_API_CODES:
+                            if attempt >= attempts:
+                                return payload
+                            logger.warning(
+                                "Bilibili Toy API returned transient code=%s "
+                                "(%s/%s)",
+                                code,
+                                attempt,
+                                attempts,
+                            )
+                            await asyncio.sleep(attempt)
+                            continue
+                        return payload
+                    return await response.text()
+            except ClientResponseError as exc:
+                if (
+                    exc.status not in _TOY_RETRYABLE_HTTP_STATUSES
+                    or attempt >= attempts
+                ):
+                    raise
+                logger.warning(
+                    "Bilibili Toy request failed (%s/%s): HTTP %s",
+                    attempt,
+                    attempts,
+                    exc.status,
+                )
+                await asyncio.sleep(attempt)
+            except (ClientError, TimeoutError) as exc:
+                if attempt >= attempts:
+                    raise
+                logger.warning(
+                    "Bilibili Toy request failed (%s/%s): %s",
+                    attempt,
+                    attempts,
+                    exc,
+                )
+                await asyncio.sleep(attempt)
+        raise ContentUnavailableError("B 站 Toy 请求失败")
+
+    async def parse_toy(self, slug: str) -> Post:
+        """Read public metadata for a Bilibili Toy page.
+
+        The Toy page itself is an interactive HTML app. Resolve its numeric ID
+        from the public shell, then read its metadata from the public Toy API.
+
+        Args:
+            slug: Toy path segment, for example ``weiren``.
+
+        Returns:
+            The Toy title, poster, author, statistics, and play link.
+        """
+        url = f"{WEB_BASE_URL}/toy/{slug}"
+        html_body = await self._request_toy(
+            url,
+            headers=self.headers,
+            allow_redirects=True,
+        )
+        if not isinstance(html_body, str):
+            raise ContentUnavailableError("未能从 B 站 Toy 页面读取内容")
+        html = html_body
+        toy_match = _TOY_ID_RE.search(html)
+        if not toy_match:
+            raise ContentUnavailableError("未能从 B 站 Toy 页面读取作品 ID")
+        toy_id = int(toy_match.group(1))
+        payload = await self._request_toy(
+            "https://api.bilibili.com/x/toy/detail",
+            params={"id": str(toy_id)},
+            headers={**self.headers, "Referer": url},
+            allow_redirects=False,
+            json_body=True,
+        )
+        data = (
+            payload.get("data")
+            if isinstance(payload, dict) and payload.get("code") == 0
+            else None
+        )
+        if not isinstance(data, dict) or not data:
+            raise ContentUnavailableError("B 站未返回 Toy 信息")
+
+        title = str(data.get("title") or "").strip()
+        if not title:
+            title_match = _TOY_TITLE_RE.search(html)
+            title = (
+                unescape(title_match.group(1)).strip()
+                if title_match
+                else "B站 Toy"
+            )
+
+        poster_url = _bilibili_image_url(data.get("poster_url"))
+        used_poster = poster_url is not None
+        if poster_url is None:
+            poster_url = _bilibili_image_url(data.get("icon_url"))
+        image: ImageContent | None = None
+        if poster_url:
+            suffix = (
+                ".png"
+                if urlparse(poster_url).path.lower().endswith(".png")
+                else ".jpg"
+            )
+            dimensions = None
+            if used_poster:
+                width = parse_count(data.get("poster_width"))
+                height = parse_count(data.get("poster_height"))
+                if width and height:
+                    dimensions = (width, height)
+            image = ImageContent(
+                self.toy_image_downloader.download(poster_url, default_suffix=suffix),
+                dimensions=dimensions,
+            )
+
+        author = None
+        author_info = data.get("user_info")
+        if isinstance(author_info, dict):
+            name = str(author_info.get("name") or "").strip()
+            if name:
+                author = self._build_author(
+                    name,
+                    _bilibili_image_url(author_info.get("face")) or "",
+                    parse_count(author_info.get("mid")) or 0,
+                    downloader=self.toy_image_downloader,
+                )
+
+        dyn_stat = data.get("dyn_stat")
+        if not isinstance(dyn_stat, dict):
+            dyn_stat = {}
+        stat = data.get("stat")
+        if not isinstance(stat, dict):
+            stat = {}
+
+        contents: list[Content] = []
+        if image is not None:
+            contents.append(image)
+        contents.append(MarkdownContent(format_markdown_link("在 B 站玩一玩", url)))
+        return Post(
+            platform=self.platform,
+            source_id=str(toy_id),
+            url=url,
+            title=title,
+            cover=image,
+            author=author,
+            timestamp=parse_count(data.get("ctime")),
+            updated_at=parse_count(data.get("mtime")),
+            contents=contents,
+            view_count=parse_count(stat.get("pv")),
+            like_count=parse_count(dyn_stat.get("like")),
+            favorite_count=parse_count(dyn_stat.get("favorite")),
+            share_count=parse_count(dyn_stat.get("share")),
+            comment_count=parse_count(dyn_stat.get("comment")),
         )
 
     @handle("/favlist", r"favlist\?fid=(?P<fav_id>\d+)")
@@ -467,10 +702,18 @@ class BilibiliParser(BaseParser):
             },
         )
 
-    def _build_author(self, name: str, avatar_url: str, mid: int) -> Author:
+    def _build_author(
+        self,
+        name: str,
+        avatar_url: str,
+        mid: int,
+        *,
+        downloader: AiohttpDownloader | None = None,
+    ) -> Author:
+        media_downloader = downloader or self.downloader
         return Author(
             name,
-            avatar=self.downloader.download(avatar_url, default_suffix=".jpg")
+            avatar=media_downloader.download(avatar_url, default_suffix=".jpg")
             if avatar_url
             else None,
             source_id=str(mid) if mid > 0 else None,
