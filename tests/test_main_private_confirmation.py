@@ -83,8 +83,8 @@ async def test_private_post_waits_for_confirmation_before_sending(plugin):
 
     plugin.sender.send_post.assert_not_awaited()
     assert len(event.sent) == 1
-    assert event.sent[0].startswith("检测到 CNB 私密仓库链接")
-    assert "私密仓库" in event.sent[0]
+    assert event.sent[0].startswith("检测到 CNB 私有仓库链接")
+    assert "私有仓库" in event.sent[0]
     assert "确认" in event.sent[0]
     assert "私密标题" not in event.sent[0]
     assert "私密正文" not in event.sent[0]
@@ -121,7 +121,7 @@ async def test_cancel_private_post_discards_pending_confirmation(plugin):
 
     plugin.sender.send_post.assert_not_awaited()
     assert reply.stopped is True
-    assert "已取消解析私密仓库链接" in reply.sent[0]
+    assert "已取消解析私有仓库链接" in reply.sent[0]
     assert plugin._pending_confirmations == {}
 
 
