@@ -15,7 +15,11 @@ from aiohttp import ClientSession
 
 from astrbot.api import logger
 
-from ...exception import ParseException
+from ...exception import (
+    LoginRequiredError,
+    ParseException,
+    VerificationRequiredError,
+)
 from ...models import Author, ImageContent, MediaSource, Platform, Post
 from ...utils.comments import fetch_comment_json, parse_comment_count
 from ...utils.cookie import CookieJar
@@ -129,7 +133,9 @@ class DouyinSearchClient:
         cookie = self.cookiejar.get_cookie_header_for_url(self.SEARCH_API)
         if not cookie:
             logger.warning("Douyin search requires a configured Douyin cookie")
-            return []
+            raise LoginRequiredError(
+                "抖音搜索需要有效的登录 Cookie，请先在平台管理配置 Cookie 或扫码登录"
+            )
 
         cookie_map = self._parse_cookie_map(cookie)
         uifid = cookie_map.get("UIFID") or cookie_map.get("uifid") or ""
@@ -215,7 +221,7 @@ class DouyinSearchClient:
                 if data.get("status_code") == 0:
                     nil_info = data.get("search_nil_info") or {}
                     if nil_info.get("search_nil_type") == "verify_check":
-                        raise ParseException(
+                        raise VerificationRequiredError(
                             "Douyin search was blocked by a verification check"
                         )
                     rows = data.get("data") or []

@@ -1073,6 +1073,36 @@ async def test_search_validation_and_serialization(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "status", "message"),
+    [
+        (LoginRequiredError("cookie"), 403, "loginRequired"),
+        (VerificationRequiredError("challenge"), 403, "verificationRequired"),
+    ],
+)
+async def test_search_maps_login_and_verification_errors(
+    controller: WebController,
+    monkeypatch: pytest.MonkeyPatch,
+    failure,
+    status,
+    message,
+):
+    monkeypatch.setattr(
+        controller.service, "search", AsyncMock(side_effect=failure)
+    )
+    monkeypatch.setattr(
+        controller.service,
+        "searchable_platforms",
+        lambda: [Platform("douyin", "Douyin")],
+    )
+    with bind_request({"platform": "douyin", "keyword": "Python"}):
+        response = await controller.search()
+
+    assert response.status_code == status
+    assert json.loads(bytes(response.body))["message"] == message
+
+
+@pytest.mark.asyncio
 async def test_search_images_load_on_demand_for_the_search_owner(
     controller: WebController, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):

@@ -3,7 +3,11 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from data.plugins.astrbot_plugin_parser.core.exception import ParseException
+from data.plugins.astrbot_plugin_parser.core.exception import (
+    LoginRequiredError,
+    ParseException,
+    VerificationRequiredError,
+)
 from data.plugins.astrbot_plugin_parser.core.models import MediaSource
 from data.plugins.astrbot_plugin_parser.core.parsers.douyin import DouyinParser
 from data.plugins.astrbot_plugin_parser.core.parsers.douyin.abogus import (
@@ -117,6 +121,37 @@ async def test_search_videos_normalizes_results(
 
 
 @pytest.mark.asyncio
+async def test_search_requires_configured_cookie(make_parser_config, http_session):
+    from data.plugins.astrbot_plugin_parser.core.utils.cookie import CookieJar
+
+    config = make_parser_config("douyin")
+    cookiejar = CookieJar(
+        config,
+        config.parser.douyin,
+        domain="douyin.com",
+    )
+    client = DouyinSearchClient(
+        lambda: http_session,
+        cookiejar,
+        retry_times=1,
+        platform=DouyinParser.platform,
+        cover_source=Mock(side_effect=lambda url: MediaSource(AsyncMock(), url=url)),
+    )
+
+    with pytest.raises(LoginRequiredError, match="Cookie"):
+        await client.search_videos("example")
+    http_session.get.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_parser_search_propagates_login_error(make_parser):
+    parser = make_parser(DouyinParser)
+
+    with pytest.raises(LoginRequiredError, match="Cookie"):
+        await parser.search("example")
+
+
+@pytest.mark.asyncio
 async def test_search_clamps_page_size_to_max_page_size(
     response, http_session, make_parser_config
 ):
@@ -207,7 +242,7 @@ async def test_search_reports_douyin_verification_check(
         cover_source=Mock(side_effect=lambda url: MediaSource(AsyncMock(), url=url)),
     )
 
-    with pytest.raises(ParseException, match="verification check"):
+    with pytest.raises(VerificationRequiredError, match="verification check"):
         await client.search_videos("example")
 
 
