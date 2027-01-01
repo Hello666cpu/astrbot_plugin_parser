@@ -14,20 +14,19 @@ from typing import Any
 from unicodedata import name, normalize
 
 import gcld3
+from astrbot.api import logger
 from langcodes import Language
 from langcodes.tag_parser import LanguageTagError
 
-from astrbot.api import logger
-
-from ..cache import TranslationCache, TranslationKey
-from ..config import PluginConfig
-from ..models import (
+from .cache import TranslationCache, TranslationKey
+from .config import PluginConfig
+from .models import (
     MarkdownContent,
     Post,
     TextContent,
     Translation,
 )
-from .markdown import markdown_prose
+from .utils.markdown import markdown_prose
 
 
 class TranslationService:

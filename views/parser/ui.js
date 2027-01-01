@@ -44,6 +44,19 @@ export function safeUrl(value) {
   }
 }
 
+export function renderArticle(html) {
+  const article = makeElement("div", "article-markdown");
+  // The server renders Markdown with raw HTML disabled.
+  article.innerHTML = html;
+  for (const link of article.querySelectorAll("a[href]")) {
+    if (safeUrl(link.getAttribute("href"))) {
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    }
+  }
+  return article;
+}
+
 export function mediaUrl(item) {
   return item?.preview_status === "ready" && /^\/api\/v1\/files\/tokens\/[a-f0-9-]+$/i.test(item.url || "")
     ? item.url : "";

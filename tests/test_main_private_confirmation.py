@@ -47,6 +47,7 @@ def plugin():
         ),
     )
     instance.sender = Mock(spec=MessageSender, send_post=AsyncMock(return_value=True))
+    instance.service = SimpleNamespace(remember_sent_post=Mock())
     instance._pending_confirmations = {}
     return instance
 

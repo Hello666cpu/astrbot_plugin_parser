@@ -151,6 +151,8 @@ class Post:
     """帖子标题"""
     summary: str = ""
     """帖子摘要或简短说明"""
+    ai_summary: str | None = None
+    """Whole-post interpretation generated for a presentation copy."""
     cover: ImageContent | None = None
     """原帖封面"""
     author: Author | None = None

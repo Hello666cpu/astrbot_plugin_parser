@@ -10,7 +10,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from data.plugins.astrbot_plugin_parser.core.config import PluginConfig, TranslateConfig
+from data.plugins.astrbot_plugin_parser.core.config import (
+    InterpretConfig,
+    PluginConfig,
+    TranslateConfig,
+)
 
 
 @pytest.fixture
@@ -34,6 +38,9 @@ def make_parser_config(tmp_path: Path, plugin_dir: Path) -> Callable[..., Plugin
     translation_defaults = {
         key: field["default"] for key, field in schema["translate"]["items"].items()
     }
+    interpret_defaults = {
+        key: field["default"] for key, field in schema["interpret"]["items"].items()
+    }
 
     def create(name: str, **options: object) -> PluginConfig:
         settings = {"name": name, "use_proxy": False, "cookies": None, **options}
@@ -55,6 +62,7 @@ def make_parser_config(tmp_path: Path, plugin_dir: Path) -> Callable[..., Plugin
                 proxy="",
             ),
             translate=TranslateConfig({**translation_defaults, "card_auto": False}),
+            interpret=InterpretConfig(interpret_defaults),
             context=None,
             rules=SimpleNamespace(debounce_interval=0),
             collection=SimpleNamespace(

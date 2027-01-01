@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +31,7 @@ from data.plugins.astrbot_plugin_parser.core.exception import (
     UnsupportedLinkError,
     VerificationRequiredError,
 )
+from data.plugins.astrbot_plugin_parser.core.interpret import InterpretService
 from data.plugins.astrbot_plugin_parser.core.models import (
     Author,
     Comment,
@@ -51,6 +53,7 @@ from data.plugins.astrbot_plugin_parser.core.models import (
     VideoContent,
 )
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
+from data.plugins.astrbot_plugin_parser.core.translate import TranslationService
 from data.plugins.astrbot_plugin_parser.core.utils.media_files import (
     generate_file_name,
 )
@@ -87,7 +90,14 @@ def bind_request(payload: object = None, *, query: str = "", username: str = "ow
 def controller(make_parser_config) -> WebController:
     config = make_parser_config("bilibili")
     config._plugin_name = "astrbot_plugin_parser"
-    return WebController(Mock(spec=Context), config, ParserService(config))
+    parser = ParserService(config)
+    return WebController(
+        Mock(spec=Context),
+        config,
+        parser,
+        translator=TranslationService(config),
+        interpret_service=InterpretService(config, parser.load_media),
+    )
 
 
 @pytest.mark.asyncio
@@ -937,6 +947,7 @@ async def test_parse_failure_reports_public_error(
         "error": message,
         "media": [],
         "translation_on_demand": False,
+        "interpretation_on_demand": False,
     }
 
 
@@ -1552,7 +1563,7 @@ async def test_web_comment_batch_preserves_partial_translations_and_reuses_cache
         '"1":{"text":"缺少语言"},'
         '"99":{"language_code":"en","text":"不属于本次请求"}}'
     )
-    translator = controller.service.translator
+    translator = controller.translator
     monkeypatch.setattr(translator, "_get_provider", AsyncMock(return_value=provider))
     post = Post(
         Platform("x", "X"),
@@ -1630,7 +1641,7 @@ async def test_web_checks_each_post_body_before_registering_its_blocks(
     controller.config.translate.enable = True
     provider = _TranslationProvider()
     monkeypatch.setattr(
-        controller.service.translator, "_get_provider", AsyncMock(return_value=provider)
+        controller.translator, "_get_provider", AsyncMock(return_value=provider)
     )
     platform = Platform("x", "X")
     mixed_block = TextContent("解析结果也会保留原始 URL")
@@ -1673,7 +1684,7 @@ async def test_web_translate_registered_text_and_reuses_cache(controller, monkey
     controller.config.translate.card_auto = False
     provider = _TranslationProvider()
     monkeypatch.setattr(
-        controller.service.translator,
+        controller.translator,
         "_get_provider",
         AsyncMock(return_value=provider),
     )
@@ -1742,7 +1753,7 @@ async def test_web_translate_guards_disabled_owner_and_unregistered_text(
 ):
     provider = _TranslationProvider()
     monkeypatch.setattr(
-        controller.service.translator,
+        controller.translator,
         "_get_provider",
         AsyncMock(return_value=provider),
     )
@@ -1805,7 +1816,7 @@ async def test_web_registers_chinese_text_for_non_chinese_target(
         '{"language_code":"zh-Hant-TW","text":"Hello world"}'
     )
     monkeypatch.setattr(
-        controller.service.translator,
+        controller.translator,
         "_get_provider",
         AsyncMock(return_value=provider),
     )
@@ -1947,3 +1958,51 @@ async def test_private_repository_confirmation_cancel_removes_job(
     with bind_request({"id": key, "confirm": True}):
         response = await controller.parse_confirm()
     assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_web_interpretation_uses_only_the_owned_preview(controller, monkeypatch):
+    post = Post(Platform("bilibili", "B站"), contents=[TextContent("选中的帖子")])
+    controller.jobs["selected"] = ParseJob(owner="owner", post=post)
+    markdown_answer = "- **解读结果**\n- 细节\n\n<script>alert(1)</script>"
+    answer = AsyncMock(return_value=markdown_answer)
+    monkeypatch.setattr(controller.interpret_service, "answer", answer)
+    controller.config.interpret.enable = True
+
+    with bind_request({"id": "selected", "question": "总结"}, username="other"):
+        assert (await controller.interpret()).status_code == 404
+    answer.assert_not_awaited()
+
+    with bind_request(query="id=selected"):
+        response = await controller.result()
+    assert json.loads(bytes(response.body))["interpretation_on_demand"]
+    with bind_request(
+        {"id": "selected", "question": "总结", "url": "https://ignored.example"}
+    ):
+        response = await controller.interpret()
+    payload = json.loads(bytes(response.body))
+    assert payload["answer"] == markdown_answer and payload["ai_summary"] is None
+    assert "<ul>" in payload["answer_html"]
+    assert "<strong>解读结果</strong>" in payload["answer_html"]
+    assert "&lt;script&gt;" in payload["answer_html"]
+    assert "<script>" not in payload["answer_html"]
+    assert payload["ai_summary_html"] == ""
+    answer.assert_awaited_once_with(post, "总结")
+
+    summary = "## 整帖摘要"
+    summarize = AsyncMock(return_value=replace(post, ai_summary=summary))
+    monkeypatch.setattr(controller.interpret_service, "summarize", summarize)
+    with bind_request({"id": "selected"}):
+        response = await controller.interpret()
+    summarize.assert_awaited_once_with(post)
+    payload = json.loads(bytes(response.body))
+    assert payload["answer"] == payload["ai_summary"] == summary
+    assert payload["answer_html"] == payload["ai_summary_html"] == "<h2>整帖摘要</h2>\n"
+    with bind_request({"id": "selected", "question": "视频里展示了什么？"}):
+        response = await controller.interpret()
+    payload = json.loads(bytes(response.body))
+    assert payload["answer"] == markdown_answer and payload["ai_summary"] == summary
+    assert "<strong>解读结果</strong>" in payload["answer_html"]
+    assert payload["ai_summary_html"] == "<h2>整帖摘要</h2>\n"
+    answer.assert_awaited_with(controller.jobs["selected"].post, "视频里展示了什么？")
+    assert post.ai_summary is None

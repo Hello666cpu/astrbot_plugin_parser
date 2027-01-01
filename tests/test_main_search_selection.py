@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
+
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_type import MessageType
@@ -63,6 +64,7 @@ def chat_search():
         search_with_fallback=AsyncMock(return_value=[candidate]),
         load_media=load_media,
         parse_search_result=AsyncMock(return_value=candidate),
+        remember_sent_post=Mock(),
     )
     plugin.sender = SimpleNamespace(
         send_search_candidates=AsyncMock(return_value="menu"),
@@ -123,8 +125,12 @@ async def test_numbered_selection_claims_before_stopping_waiter(chat_search, sen
     plugin.service.parse_search_result.assert_awaited_once_with(candidate)
     plugin.sender.send_post.assert_awaited_once_with(reply, candidate)
     if sent:
+        plugin.service.remember_sent_post.assert_called_once_with(
+            reply.unified_msg_origin, candidate
+        )
         recall.assert_awaited_once_with(event, "menu")
     else:
+        plugin.service.remember_sent_post.assert_not_called()
         recall.assert_not_awaited()
 
 

@@ -53,7 +53,6 @@ from .models.login import LoginCredential
 from .parsers import BaseParser
 from .parsers.base import LoginFlow
 from .utils.debounce import Debouncer
-from .utils.translate import TranslationService
 
 type ParseCandidate = tuple[str, Callable[[], Awaitable[Post | None]]]
 
@@ -64,7 +63,6 @@ class ParserService:
     def __init__(self, config: PluginConfig) -> None:
         self._config = config
         self._cache = ParserCache()
-        self.translator = TranslationService(config)
         self._debouncer = Debouncer(config)
         self._resources: AsyncExitStack | None = None
         self._parser_map: dict[str, BaseParser] = {}
@@ -99,7 +97,6 @@ class ParserService:
             self._instances = instances
             self._refresh_parser_routes()
             self._cache = ParserCache()
-            self.translator = TranslationService(self._config)
             self._resources = resources.pop_all()
 
     def _refresh_parser_routes(self) -> None:
@@ -175,7 +172,6 @@ class ParserService:
         for task in tasks:
             task.cancel()
         await self._cache.aclose()
-        await self.translator.aclose()
         pending = cast("tuple[Awaitable[object], ...]", tasks)
         await asyncio.gather(*pending, return_exceptions=True)
         await asyncio.gather(
@@ -227,6 +223,26 @@ class ParserService:
             if keyword in text and (match := pattern.search(text)):
                 return keyword, match
         return None
+
+    def remember_sent_post(self, session_id: str, post: Post) -> None:
+        """Record a parsed post that was successfully delivered to a chat.
+
+        Args:
+            session_id: Unified message origin of the recipient.
+            post: Original parsed post that was delivered.
+        """
+        self._cache.remember_sent_post(session_id, post, ttl=self._config.result_ttl)
+
+    def last_sent_post(self, session_id: str) -> Post | None:
+        """Look up the last parsed post sent to the supplied chat session.
+
+        Args:
+            session_id: Unified message origin of the recipient.
+
+        Returns:
+            The original parsed post while its delivery record is fresh.
+        """
+        return self._cache.last_sent_post(session_id)
 
     async def parse_url(self, url: str, *, platform_name: str | None = None) -> Post:
         """Parse an explicitly requested link.

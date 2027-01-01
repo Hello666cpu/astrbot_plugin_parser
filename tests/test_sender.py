@@ -7,9 +7,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiocqhttp.exceptions import ActionFailed
-from markdown_it import MarkdownIt
-from PIL import Image as PILImage
-
 from astrbot.core.message.components import File, Image, Nodes, Plain, Video
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from data.plugins.astrbot_plugin_parser.core import sender as sender_module
@@ -39,15 +36,21 @@ from data.plugins.astrbot_plugin_parser.core.renderer import (
     card_renderer,
 )
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
+from data.plugins.astrbot_plugin_parser.core.translate import TranslationService
 from data.plugins.astrbot_plugin_parser.core.utils import live_photo as live_photo_utils
 from data.plugins.astrbot_plugin_parser.core.utils import transcode as transcode_utils
 from data.plugins.astrbot_plugin_parser.core.utils.chat import format_post_markdown
+from markdown_it import MarkdownIt
+from PIL import Image as PILImage
 
 
 def _make_sender(config: PluginConfig) -> sender_module.MessageSender:
     service = ParserService(config)
     return sender_module.MessageSender(
-        config, service, PostCardRenderer(config, service)
+        config,
+        service,
+        PostCardRenderer(config, service),
+        translator=TranslationService(config),
     )
 
 
@@ -1735,7 +1738,7 @@ async def test_card_translation_passes_translations_to_renderer(
     monkeypatch.setattr(sender.renderer, "render_card", render)
     translation = Translation("你好世界", language_code="en")
     translate_post = AsyncMock(return_value={id(content): translation})
-    monkeypatch.setattr(sender.service.translator, "translate_post", translate_post)
+    monkeypatch.setattr(sender.translator, "translate_post", translate_post)
     event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
     result = Post(Platform("pixiv", "Pixiv"), title="Post title", contents=[content])
 
@@ -1766,7 +1769,7 @@ async def test_card_translation_failure_still_renders_original_card(
     )
     monkeypatch.setattr(sender.renderer, "render_card", render)
     monkeypatch.setattr(
-        sender.service.translator,
+        sender.translator,
         "translate_post",
         AsyncMock(side_effect=RuntimeError("provider failed")),
     )
@@ -1795,7 +1798,7 @@ async def test_card_translation_disabled_does_not_call_translator(
     )
     monkeypatch.setattr(sender.renderer, "render_card", render)
     translate_post = AsyncMock()
-    monkeypatch.setattr(sender.service.translator, "translate_post", translate_post)
+    monkeypatch.setattr(sender.translator, "translate_post", translate_post)
     event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
     result = Post(Platform("pixiv", "Pixiv"), title="Post title", contents=[content])
 
