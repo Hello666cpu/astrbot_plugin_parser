@@ -26,6 +26,19 @@ from ...utils.cookie import CookieJar
 from .abogus import ABogus
 from .video import author_identity, work_counts, work_tags
 
+_LOGIN_REQUIRED_STATUS_CODES = frozenset({"8", "2483"})
+_LOGIN_REQUIRED_MARKERS = (
+    "未登录",
+    "请登录",
+    "登录后",
+    "重新登录",
+    "登录失效",
+    "登录过期",
+    "登录状态",
+    "login",
+)
+_VERIFICATION_MARKERS = ("verify", "captcha", "risk", "验证", "风控")
+
 
 class DouyinSearchClient:
     """Fetch Douyin search results and public comments."""
@@ -207,6 +220,8 @@ class DouyinSearchClient:
             params["uifid"] = uifid
         params["msToken"] = ms_token
 
+        last_error: Exception | None = None
+        last_status: tuple[object, str] | None = None
         for attempt in range(1, self.retry_times + 1):
             try:
                 signed_url = self._build_signed_url(params)
@@ -218,7 +233,8 @@ class DouyinSearchClient:
                     data = await response.json()
                 if not isinstance(data, dict):
                     raise ValueError("Unexpected Douyin search response")
-                if data.get("status_code") == 0:
+                status_code = data.get("status_code")
+                if status_code == 0:
                     nil_info = data.get("search_nil_info") or {}
                     if nil_info.get("search_nil_type") == "verify_check":
                         raise VerificationRequiredError(
@@ -236,14 +252,42 @@ class DouyinSearchClient:
                         if isinstance(row, dict)
                         and (result := self._normalize_search_row(row)) is not None
                     ]
+                status_msg = str(data.get("status_msg") or data.get("message") or "")
+                marker = status_msg.casefold()
+                if str(status_code) in _LOGIN_REQUIRED_STATUS_CODES or any(
+                    word in marker for word in _LOGIN_REQUIRED_MARKERS
+                ):
+                    logger.warning(
+                        "Douyin search rejected credentials "
+                        "(status_code=%s status_msg=%s)",
+                        status_code,
+                        status_msg,
+                    )
+                    raise LoginRequiredError(
+                        "抖音搜索登录态已失效，请重新配置 Cookie 或扫码登录"
+                    )
+                if any(word in marker for word in _VERIFICATION_MARKERS):
+                    logger.warning(
+                        "Douyin search requires verification "
+                        "(status_code=%s status_msg=%s)",
+                        status_code,
+                        status_msg,
+                    )
+                    raise VerificationRequiredError(
+                        "Douyin search was blocked by a verification check"
+                    )
+                last_status = (status_code, status_msg)
+                last_error = None
                 logger.warning(
                     "Douyin search returned status_code=%s status_msg=%s",
-                    data.get("status_code"),
-                    data.get("status_msg"),
+                    status_code,
+                    status_msg,
                 )
             except ParseException:
                 raise
             except Exception as exc:
+                last_error = exc
+                last_status = None
                 logger.warning(
                     "Douyin search failed (%s/%s): %s",
                     attempt,
@@ -254,7 +298,14 @@ class DouyinSearchClient:
             if attempt < self.retry_times:
                 await asyncio.sleep(attempt)
 
-        return []
+        if last_status is not None:
+            raise ParseException(
+                "抖音搜索接口返回异常"
+                f"（status_code={last_status[0]}，status_msg={last_status[1]}）"
+            )
+        if last_error is not None:
+            raise ParseException("抖音搜索请求失败，请稍后重试") from last_error
+        raise ParseException("抖音搜索未返回有效结果")
 
     async def fetch_comments(
         self, work_id: str, *, referer: str, count: int, cursor: int = 0
