@@ -140,7 +140,16 @@
       "searchPlays": "plays",
       "searchFailed": "Search failed. Try again shortly.",
       "startVerification": "Reopen verification",
-      "verificationFailed": "Verification failed. Try again."
+      "verificationFailed": "Verification failed. Try again.",
+      "smsCodeLabel": "SMS verification code",
+      "smsCodePlaceholder": "Enter the 6-digit code",
+      "smsCodeVerify": "Verify",
+      "smsCodeResend": "Resend",
+      "smsCodeResending": "Sending…",
+      "smsCodeSent": "Verification code resent.",
+      "smsCodeSentTo": "Verification code sent. Enter the SMS code.",
+      "smsCodeHint": "Enter the SMS verification code.",
+      "smsCodeInvalid": "Enter the complete numeric verification code."
     }
   }
 }

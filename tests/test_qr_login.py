@@ -162,3 +162,132 @@ async def test_qr_login_waits_for_in_plugin_verification(make_parser_config):
         assert qr_event.status is LoginStatus.QR_READY
         credential = await anext(events)
         assert credential.cookies == "z_c0=new"
+
+
+@pytest.mark.asyncio
+async def test_qr_login_resumes_same_qr_after_poll_verification(
+    make_parser_config,
+):
+    image = BytesIO()
+    Image.new("RGB", (8, 8)).save(image, format="PNG")
+    polls = 0
+    challenges = 0
+
+    class FakeSmsVerification:
+        id = "sms-verification-id"
+        available = True
+        error = ""
+
+        def __init__(self):
+            self.prepared = False
+            self.ready = asyncio.Event()
+
+        async def prepare(self):
+            self.prepared = True
+
+        async def wait(self):
+            await self.ready.wait()
+
+        async def submit(self, result):
+            assert result == "123456"
+            self.ready.set()
+            return {"success": True}
+
+        def public_payload(self):
+            return {
+                "id": self.id,
+                "kind": "sms_code",
+                "available": self.available,
+            }
+
+        def cancel(self):
+            return None
+
+    verification = FakeSmsVerification()
+
+    class TestProvider(QRLoginProvider):
+        name = "douyin"
+        display_name = "抖音"
+
+        async def create_qr_challenge(self):
+            nonlocal challenges
+            challenges += 1
+            return QRLoginChallenge("challenge", image.getvalue(), 60)
+
+        async def poll_qr_status(self, session_key):
+            nonlocal polls
+            polls += 1
+            if polls == 1:
+                return LoginPollResult(
+                    LoginPollState.WAITING,
+                    verification=verification,
+                    extend_seconds=5,
+                )
+            return LoginPollResult(LoginPollState.SUCCESS, "sessionid=new")
+
+        async def get_current_user(self, cookie_header):
+            raise AssertionError("Unexpected account lookup")
+
+    config = make_parser_config("douyin")
+    flow = QRLogin(config, TestProvider)
+    async with aclosing(flow.run()) as events:
+        first = await anext(events)
+        assert first.status is LoginStatus.QR_READY
+        pending = asyncio.create_task(anext(events))
+        verification_event = await asyncio.wait_for(pending, 1)
+        assert verification_event.status is LoginStatus.VERIFICATION_REQUIRED
+        assert verification_event.verification is verification
+        assert verification.prepared is True
+        pending = asyncio.create_task(anext(events))
+        await asyncio.sleep(0)
+        assert await verification.submit("123456") == {"success": True}
+        credential = await asyncio.wait_for(pending, 1)
+        assert credential.cookies == "sessionid=new"
+    assert polls == 2
+    assert challenges == 1
+
+
+@pytest.mark.asyncio
+async def test_qr_login_emits_refreshed_qr_and_extends_deadline(
+    make_parser_config,
+):
+    image = BytesIO()
+    Image.new("RGB", (8, 8)).save(image, format="PNG")
+    refreshed_image = BytesIO()
+    Image.new("RGB", (10, 10)).save(refreshed_image, format="PNG")
+    polls = 0
+
+    class TestProvider(QRLoginProvider):
+        name = "douyin"
+        display_name = "抖音"
+
+        async def create_qr_challenge(self):
+            return QRLoginChallenge("challenge", image.getvalue(), 1)
+
+        async def poll_qr_status(self, session_key):
+            nonlocal polls
+            polls += 1
+            if polls == 1:
+                return LoginPollResult(
+                    LoginPollState.WAITING,
+                    qr_code=refreshed_image.getvalue(),
+                    message="二次验证",
+                    extend_seconds=5,
+                )
+            return LoginPollResult(LoginPollState.SUCCESS, "sessionid=new")
+
+        async def get_current_user(self, cookie_header):
+            raise AssertionError("Unexpected account lookup")
+
+    config = make_parser_config("douyin")
+    flow = QRLogin(config, TestProvider)
+    async with aclosing(flow.run()) as events:
+        first = await anext(events)
+        assert first.status is LoginStatus.QR_READY
+        refreshed = await anext(events)
+        assert refreshed.status is LoginStatus.QR_READY
+        assert refreshed.qr_code
+        assert refreshed.message == "二次验证"
+        credential = await anext(events)
+        assert credential.cookies == "sessionid=new"
+    assert polls == 2

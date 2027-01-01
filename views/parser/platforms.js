@@ -238,14 +238,130 @@ export function setupPlatformManagement(onPlatformsChanged) {
     return "";
   }
 
+  function setupSmsVerification(payload) {
+    const token = ++verificationToken;
+    const length = Number.isInteger(payload.length) && payload.length > 0
+      ? Math.min(payload.length, 8) : 6;
+    const mobile = typeof payload.mobile === "string" ? payload.mobile : "";
+    const form = makeElement("form", "sms-verification");
+    const hint = makeElement("p", "sms-verification-hint");
+    hint.textContent = typeof payload.message === "string" && payload.message
+      ? payload.message
+      : (mobile
+        ? t("smsCodeSentTo", `验证码已发送至 ${mobile}，请输入 ${length} 位验证码。`)
+        : t("smsCodeHint", `请输入 ${length} 位短信验证码。`));
+    const row = makeElement("div", "sms-verification-row");
+    const input = makeElement("input", "sms-verification-input");
+    input.type = "text";
+    input.inputMode = "numeric";
+    input.autocomplete = "one-time-code";
+    input.maxLength = length;
+    input.placeholder = t("smsCodePlaceholder", "请输入验证码");
+    input.setAttribute("aria-label", t("smsCodeLabel", "短信验证码"));
+    const submit = makeElement(
+      "button",
+      "button platform-primary sms-verification-submit",
+      t("smsCodeVerify", "验证"),
+    );
+    submit.type = "submit";
+    const resend = makeElement(
+      "button",
+      "button sms-verification-resend",
+      t("smsCodeResend", "重新发送"),
+    );
+    resend.type = "button";
+    row.append(input, submit);
+    form.append(hint, row, resend);
+    verificationWidget.replaceChildren(form);
+    verificationStart.hidden = true;
+    verificationStart.disabled = false;
+    input.addEventListener("input", () => {
+      const digits = input.value.replace(/\D/g, "").slice(0, length);
+      if (input.value !== digits) input.value = digits;
+    });
+    let resending = false;
+    const finishFailure = (message) => {
+      if (token !== verificationToken) return;
+      verificationSubmitted = false;
+      input.disabled = false;
+      submit.disabled = false;
+      resend.disabled = resending;
+      showVerificationError(message);
+      input.focus();
+      input.select();
+    };
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (token !== verificationToken || verificationSubmitted) return;
+      const code = input.value.trim();
+      if (code.length !== length) {
+        showVerificationError(
+          t("smsCodeInvalid", `请输入 ${length} 位数字验证码。`),
+        );
+        input.focus();
+        return;
+      }
+      verificationSubmitted = true;
+      input.disabled = true;
+      submit.disabled = true;
+      resend.disabled = true;
+      verificationError.hidden = true;
+      submitLoginVerification(payload.id, code).then((outcome) => {
+        if (token !== verificationToken) return;
+        if (outcome?.success) {
+          verificationSubmitted = false;
+          verificationBox.hidden = true;
+          verificationWidget.replaceChildren();
+          return;
+        }
+        finishFailure(
+          outcome?.message || t("verificationFailed"),
+        );
+      }).catch(() => {
+        finishFailure();
+      });
+    });
+    resend.addEventListener("click", () => {
+      if (token !== verificationToken || verificationSubmitted || resending) return;
+      resending = true;
+      resend.disabled = true;
+      const label = resend.textContent;
+      resend.textContent = t("smsCodeResending", "发送中…");
+      verificationError.hidden = true;
+      submitLoginVerification(payload.id, "resend").then((outcome) => {
+        if (token !== verificationToken) return;
+        resending = false;
+        resend.textContent = label;
+        resend.disabled = verificationSubmitted;
+        if (outcome?.sent) {
+          hint.textContent = outcome.message || t("smsCodeSent", "验证码已重新发送。");
+          input.focus();
+          return;
+        }
+        showVerificationError(outcome?.message || t("verificationFailed"));
+      }).catch(() => {
+        if (token !== verificationToken) return;
+        resending = false;
+        resend.textContent = label;
+        resend.disabled = verificationSubmitted;
+        showVerificationError();
+      });
+    });
+    input.focus();
+  }
+
   function setupVerification(payload) {
     cleanupVerification();
-    installSandboxCompatibility();
     activeVerification = payload;
     if (!payload || !payload.available) {
       if (payload?.error) showVerificationError(payload.error);
       return;
     }
+    if (payload.kind === "sms_code") {
+      setupSmsVerification(payload);
+      return;
+    }
+    installSandboxCompatibility();
     const scripts = Array.isArray(payload.scripts) ? payload.scripts : [];
     if (!payload.id || scripts.length !== 2) {
       activeVerification = { ...payload, available: false };

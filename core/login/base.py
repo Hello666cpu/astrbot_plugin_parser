@@ -57,6 +57,10 @@ class LoginPollResult:
 
     state: LoginPollState
     cookie_header: str = field(default="", repr=False)
+    qr_code: bytes | None = field(default=None, repr=False)
+    message: str | None = None
+    extend_seconds: int = 0
+    verification: object | None = field(default=None, repr=False)
 
 
 class QRLoginProvider(ABC):
