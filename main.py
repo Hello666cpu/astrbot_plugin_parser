@@ -65,6 +65,7 @@ SEARCH_COMMANDS = {
     "Steam搜索": "steam",
     "Wallpaper搜索": "wallpaper",
     "TapTap搜索": "taptap",
+    "酷安搜索": "coolapk",
     "YouTube搜索": "youtube",
     "V2EX搜索": "v2ex",
     "LinuxDO搜索": "linuxdo",
