@@ -769,6 +769,139 @@
                     }
                 }
             },
+            "shipinhao": {
+                "name": "视频号",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "腾讯元宝 Cookie",
+                        "hint": "解析视频号视频必填：登录 yuanbao.tencent.com 后复制其 Cookie 粘贴于此（借元宝登录态换取视频直链）",
+                        "type": "text",
+                        "default": ""
+                    }
+                }
+            },
+            "weishi": {
+                "name": "微视",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "hongguo": {
+                "name": "红果",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "可选，手填红果网页版 Cookie。",
+                        "type": "text",
+                        "default": ""
+                    }
+                }
+            },
+            "acfun": {
+                "name": "Acfun",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "选填",
+                        "type": "text",
+                        "default": ""
+                    }
+                }
+            },
+            "tiktok": {
+                "name": "Tiktok",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "选填，可粘贴 Cookie 请求头或 Netscape Cookie 文件的内容。",
+                        "type": "text",
+                        "default": ""
+                    },
+                    "video_codec_list": {
+                        "description": "视频编码",
+                        "hint": "按列表顺序选择编码。AVC（H.264）兼容更多浏览器。所选编码均不可用时，由 yt-dlp 自动选择。",
+                        "type": "list",
+                        "options": [
+                            "AVC",
+                            "HEV"
+                        ],
+                        "default": [
+                            "AVC",
+                            "HEV"
+                        ]
+                    }
+                }
+            },
+            "youtube": {
+                "name": "YouTube",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "公开内容可尝试免登录。需要登录时可粘贴 Netscape Cookie 文件的内容。",
+                        "type": "text",
+                        "default": ""
+                    }
+                }
+            },
             "xiaohongshu": {
                 "name": "小红书",
                 "items": {
@@ -851,6 +984,57 @@
                     }
                 }
             },
+            "qqchannel": {
+                "name": "腾讯频道",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "instagram": {
+                "name": "Instagram",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "可粘贴 Cookie 请求头或 Netscape Cookie 文件的内容。",
+                        "type": "text",
+                        "default": ""
+                    }
+                }
+            },
+            "x": {
+                "name": "X",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": true
+                    }
+                }
+            },
             "zhihu": {
                 "name": "知乎",
                 "items": {
@@ -869,111 +1053,6 @@
                         "hint": "公开内容可尝试直接解析，搜索和部分内容需要登录；搜索需填写完整网页版 Cookie（须包含 d_c0）",
                         "type": "text",
                         "default": ""
-                    }
-                }
-            },
-            "qzone": {
-                "name": "QQ空间",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": false
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
-                    },
-                    "cookies": {
-                        "description": "手动 Cookies",
-                        "hint": "选填。优先从 AstrBot 已连接的 OneBot 获取 QQ 空间 Cookie。自动获取失败或登录态失效时使用此处的 Cookie，需包含 uin 或 p_uin、p_skey。",
-                        "type": "text",
-                        "default": ""
-                    }
-                }
-            },
-            "shipinhao": {
-                "name": "视频号",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
-                    },
-                    "cookies": {
-                        "description": "腾讯元宝 Cookie",
-                        "hint": "解析视频号视频必填：登录 yuanbao.tencent.com 后复制其 Cookie 粘贴于此（借元宝登录态换取视频直链）",
-                        "type": "text",
-                        "default": ""
-                    }
-                }
-            },
-            "wechat_article": {
-                "name": "公众号",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
-                    },
-                    "video_quality": {
-                        "description": "清晰度上限",
-                        "hint": "公众号原生视频按画面短边选择清晰度，在清晰度和资源大小上限内选最清晰的一档。",
-                        "type": "string",
-                        "options": [
-                            "270",
-                            "480",
-                            "720",
-                            "1080"
-                        ],
-                        "labels": [
-                            "最高 270p",
-                            "最高 480p",
-                            "最高 720p",
-                            "最高 1080p"
-                        ],
-                        "default": "720"
-                    }
-                }
-            },
-            "qqchannel": {
-                "name": "腾讯频道",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
-                    }
-                }
-            },
-            "weishi": {
-                "name": "微视",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
                     }
                 }
             },
@@ -998,63 +1077,6 @@
                     }
                 }
             },
-            "fanqie": {
-                "name": "番茄小说",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
-                    },
-                    "cookies": {
-                        "description": "Cookies",
-                        "hint": "可选，手填番茄小说网页版 Cookie。",
-                        "type": "text",
-                        "default": ""
-                    }
-                }
-            },
-            "hongguo": {
-                "name": "红果",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
-                    },
-                    "cookies": {
-                        "description": "Cookies",
-                        "hint": "可选，手填红果网页版 Cookie。",
-                        "type": "text",
-                        "default": ""
-                    }
-                }
-            },
-            "toutiao": {
-                "name": "今日头条",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
-                    }
-                }
-            },
             "douban": {
                 "name": "豆瓣",
                 "items": {
@@ -1067,69 +1089,6 @@
                         "description": "使用代理",
                         "type": "bool",
                         "default": false
-                    }
-                }
-            },
-            "acfun": {
-                "name": "Acfun",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
-                    },
-                    "cookies": {
-                        "description": "Cookies",
-                        "hint": "选填",
-                        "type": "text",
-                        "default": ""
-                    }
-                }
-            },
-            "allcpp": {
-                "name": "CPP",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
-                    },
-                    "cookies": {
-                        "description": "Cookies",
-                        "hint": "选填，登录后可解析展品图集（试阅）",
-                        "type": "text",
-                        "default": ""
-                    }
-                }
-            },
-            "pixiv": {
-                "name": "Pixiv",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "cookies": {
-                        "description": "Cookies",
-                        "hint": "选填。公开作品可尝试免登录解析，仅支持非限制级作品。",
-                        "type": "text",
-                        "default": ""
                     }
                 }
             },
@@ -1175,7 +1134,7 @@
                     "enable": {
                         "description": "启用",
                         "type": "bool",
-                        "default": false
+                        "default": true
                     },
                     "use_proxy": {
                         "description": "使用代理",
@@ -1201,6 +1160,174 @@
             },
             "hupu": {
                 "name": "虎扑",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "linuxdo": {
+                "name": "Linux DO",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "通常无需填写：Linux DO 主题 JSON 请求会按当前 curl_cffi 实际支持列表动态选择并轮换浏览器 TLS 指纹重试以缓解 Cloudflare 验证；若搜索或登录主题仍触发网页验证，请填写自己的 Linux DO 会话 Cookie（含 cf_clearance）。搜索仅使用其中的 Cloudflare 验证 Cookie 以保持匿名，不发送账号登录态。",
+                        "type": "text",
+                        "default": ""
+                    },
+                    "user_agent": {
+                        "description": "User-Agent",
+                        "hint": "可选。填写 Cookie 时需与获取 Cookie 的浏览器 User-Agent 一致；Cloudflare 的 cf_clearance 与 User-Agent 绑定，不一致会继续触发网页验证。留空则使用请求库默认值。",
+                        "type": "text",
+                        "default": ""
+                    }
+                }
+            },
+            "v2ex": {
+                "name": "V2EX",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": true
+                    }
+                }
+            },
+            "allcpp": {
+                "name": "CPP",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "选填，登录后可解析展品图集（试阅）",
+                        "type": "text",
+                        "default": ""
+                    }
+                }
+            },
+            "pixiv": {
+                "name": "Pixiv",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "选填。公开作品可尝试免登录解析，仅支持非限制级作品。",
+                        "type": "text",
+                        "default": ""
+                    }
+                }
+            },
+            "lofter": {
+                "name": "老福特",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "wechat_article": {
+                "name": "公众号",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "video_quality": {
+                        "description": "清晰度上限",
+                        "hint": "公众号原生视频按画面短边选择清晰度，在清晰度和资源大小上限内选最清晰的一档。",
+                        "type": "string",
+                        "options": [
+                            "270",
+                            "480",
+                            "720",
+                            "1080"
+                        ],
+                        "labels": [
+                            "最高 270p",
+                            "最高 480p",
+                            "最高 720p",
+                            "最高 1080p"
+                        ],
+                        "default": "720"
+                    }
+                }
+            },
+            "fanqie": {
+                "name": "番茄小说",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "可选，手填番茄小说网页版 Cookie。",
+                        "type": "text",
+                        "default": ""
+                    }
+                }
+            },
+            "toutiao": {
+                "name": "今日头条",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -1276,48 +1403,6 @@
                     }
                 }
             },
-            "lofter": {
-                "name": "老福特",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": false
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
-                    }
-                }
-            },
-            "linuxdo": {
-                "name": "Linux DO",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
-                    },
-                    "cookies": {
-                        "description": "Cookies",
-                        "hint": "通常无需填写：Linux DO 主题 JSON 请求会按当前 curl_cffi 实际支持列表动态选择并轮换浏览器 TLS 指纹重试以缓解 Cloudflare 验证；若搜索或登录主题仍触发网页验证，请填写自己的 Linux DO 会话 Cookie（含 cf_clearance）。搜索仅使用其中的 Cloudflare 验证 Cookie 以保持匿名，不发送账号登录态。",
-                        "type": "text",
-                        "default": ""
-                    },
-                    "user_agent": {
-                        "description": "User-Agent",
-                        "hint": "可选。填写 Cookie 时需与获取 Cookie 的浏览器 User-Agent 一致；Cloudflare 的 cf_clearance 与 User-Agent 绑定，不一致会继续触发网页验证。留空则使用请求库默认值。",
-                        "type": "text",
-                        "default": ""
-                    }
-                }
-            },
             "github": {
                 "name": "GitHub",
                 "items": {
@@ -1384,112 +1469,6 @@
                     }
                 }
             },
-            "tiktok": {
-                "name": "Tiktok",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "cookies": {
-                        "description": "Cookies",
-                        "hint": "选填，可粘贴 Cookie 请求头或 Netscape Cookie 文件的内容。",
-                        "type": "text",
-                        "default": ""
-                    },
-                    "video_codec_list": {
-                        "description": "视频编码",
-                        "hint": "按列表顺序选择编码。AVC（H.264）兼容更多浏览器。所选编码均不可用时，由 yt-dlp 自动选择。",
-                        "type": "list",
-                        "options": [
-                            "AVC",
-                            "HEV"
-                        ],
-                        "default": [
-                            "AVC",
-                            "HEV"
-                        ]
-                    }
-                }
-            },
-            "instagram": {
-                "name": "Instagram",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "cookies": {
-                        "description": "Cookies",
-                        "hint": "可粘贴 Cookie 请求头或 Netscape Cookie 文件的内容。",
-                        "type": "text",
-                        "default": ""
-                    }
-                }
-            },
-            "x": {
-                "name": "X",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": true
-                    }
-                }
-            },
-            "youtube": {
-                "name": "YouTube",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "cookies": {
-                        "description": "Cookies",
-                        "hint": "公开内容可尝试免登录。需要登录时可粘贴 Netscape Cookie 文件的内容。",
-                        "type": "text",
-                        "default": ""
-                    }
-                }
-            },
-            "v2ex": {
-                "name": "V2EX",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": true
-                    }
-                }
-            },
             "steam": {
                 "name": "Steam",
                 "items": {
@@ -1500,6 +1479,45 @@
                     },
                     "use_proxy": {
                         "description": "使用代理",
+                        "type": "bool",
+                        "default": true
+                    }
+                }
+            },
+            "wallpaper": {
+                "name": "Wallpaper",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "cookies": {
+                        "description": "Cookies / Steam 登录凭据",
+                        "hint": "选填。开启本体下载后，可通过「扫码登录 wallpaper」自动保存 Steam 凭据，或手填 JSON {\"account_name\":\"...\",\"refresh_token\":\"...\"}。",
+                        "type": "text",
+                        "default": ""
+                    },
+                    "steam_api_key": {
+                        "description": "Steam Web API Key",
+                        "hint": "选填。填入后搜索优先走官方 IPublishedFileService/QueryFiles/v1/；留空时免 Key 解析公开搜索页。",
+                        "type": "string",
+                        "default": ""
+                    },
+                    "download_source": {
+                        "description": "下载壁纸本体",
+                        "hint": "默认关闭。开启并登录已购 Wallpaper Engine 的 Steam 账号后，未超限时按需下载视频或解包场景壁纸。",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "unpack_scene": {
+                        "description": "解包 Scene 场景壁纸",
+                        "hint": "开启本体下载时生效，自动解包 .pkg/.tex 提取主要背景图与音频。",
                         "type": "bool",
                         "default": true
                     }
@@ -1550,42 +1568,24 @@
                     }
                 }
             },
-            "wallpaper": {
-                "name": "Wallpaper",
+            "qzone": {
+                "name": "QQ空间",
                 "items": {
                     "enable": {
                         "description": "启用",
                         "type": "bool",
-                        "default": false
+                        "default": true
                     },
                     "use_proxy": {
                         "description": "使用代理",
                         "type": "bool",
-                        "default": true
-                    },
-                    "cookies": {
-                        "description": "Cookies / Steam 登录凭据",
-                        "hint": "选填。开启本体下载后，可通过「扫码登录 wallpaper」自动保存 Steam 凭据，或手填 JSON {\"account_name\":\"...\",\"refresh_token\":\"...\"}。",
-                        "type": "text",
-                        "default": ""
-                    },
-                    "steam_api_key": {
-                        "description": "Steam Web API Key",
-                        "hint": "选填。填入后搜索优先走官方 IPublishedFileService/QueryFiles/v1/；留空时免 Key 解析公开搜索页。",
-                        "type": "string",
-                        "default": ""
-                    },
-                    "download_source": {
-                        "description": "下载壁纸本体",
-                        "hint": "默认关闭。开启并登录已购 Wallpaper Engine 的 Steam 账号后，未超限时按需下载视频或解包场景壁纸。",
-                        "type": "bool",
                         "default": false
                     },
-                    "unpack_scene": {
-                        "description": "解包 Scene 场景壁纸",
-                        "hint": "开启本体下载时生效，自动解包 .pkg/.tex 提取主要背景图与音频。",
-                        "type": "bool",
-                        "default": true
+                    "cookies": {
+                        "description": "手动 Cookies",
+                        "hint": "选填。优先从 AstrBot 已连接的 OneBot 获取 QQ 空间 Cookie。自动获取失败或登录态失效时使用此处的 Cookie，需包含 uin 或 p_uin、p_skey。",
+                        "type": "text",
+                        "default": ""
                     }
                 }
             }
@@ -1618,6 +1618,45 @@
                 "cookies": ""
             },
             {
+                "__template_key": "shipinhao",
+                "enable": true,
+                "use_proxy": false,
+                "cookies": ""
+            },
+            {
+                "__template_key": "weishi",
+                "enable": true,
+                "use_proxy": false
+            },
+            {
+                "__template_key": "hongguo",
+                "enable": true,
+                "use_proxy": false,
+                "cookies": ""
+            },
+            {
+                "__template_key": "acfun",
+                "enable": true,
+                "use_proxy": false,
+                "cookies": ""
+            },
+            {
+                "__template_key": "tiktok",
+                "enable": true,
+                "use_proxy": true,
+                "cookies": "",
+                "video_codec_list": [
+                    "AVC",
+                    "HEV"
+                ]
+            },
+            {
+                "__template_key": "youtube",
+                "enable": true,
+                "use_proxy": true,
+                "cookies": ""
+            },
+            {
                 "__template_key": "xiaohongshu",
                 "enable": true,
                 "use_proxy": false,
@@ -1641,22 +1680,92 @@
                 "cookies": ""
             },
             {
+                "__template_key": "qqchannel",
+                "enable": true,
+                "use_proxy": false
+            },
+            {
+                "__template_key": "instagram",
+                "enable": true,
+                "use_proxy": true,
+                "cookies": ""
+            },
+            {
+                "__template_key": "x",
+                "enable": true,
+                "use_proxy": true
+            },
+            {
                 "__template_key": "zhihu",
                 "enable": true,
                 "use_proxy": false,
                 "cookies": ""
             },
             {
-                "__template_key": "qzone",
-                "enable": false,
+                "__template_key": "tieba",
+                "enable": true,
                 "use_proxy": false,
                 "cookies": ""
             },
             {
-                "__template_key": "shipinhao",
-                "enable": false,
+                "__template_key": "douban",
+                "enable": true,
+                "use_proxy": false
+            },
+            {
+                "__template_key": "nga",
+                "enable": true,
                 "use_proxy": false,
                 "cookies": ""
+            },
+            {
+                "__template_key": "taptap",
+                "enable": true,
+                "use_proxy": false
+            },
+            {
+                "__template_key": "coolapk",
+                "enable": true,
+                "use_proxy": false
+            },
+            {
+                "__template_key": "miyoushe",
+                "enable": true,
+                "use_proxy": false
+            },
+            {
+                "__template_key": "hupu",
+                "enable": true,
+                "use_proxy": false
+            },
+            {
+                "__template_key": "linuxdo",
+                "enable": true,
+                "use_proxy": false,
+                "cookies": "",
+                "user_agent": ""
+            },
+            {
+                "__template_key": "v2ex",
+                "enable": true,
+                "use_proxy": true
+            },
+            {
+                "__template_key": "allcpp",
+                "enable": true,
+                "use_proxy": false,
+                "cookies": ""
+            },
+            {
+                "__template_key": "pixiv",
+                "enable": true,
+                "use_proxy": true,
+                "cookies": ""
+            },
+            {
+                "__template_key": "lofter",
+                "enable": true,
+                "use_proxy": false
             },
             {
                 "__template_key": "wechat_article",
@@ -1665,109 +1774,26 @@
                 "video_quality": "720"
             },
             {
-                "__template_key": "qqchannel",
-                "enable": false,
-                "use_proxy": false
-            },
-            {
-                "__template_key": "weishi",
-                "enable": false,
-                "use_proxy": false
-            },
-            {
-                "__template_key": "tieba",
-                "enable": false,
-                "use_proxy": false,
-                "cookies": ""
-            },
-            {
                 "__template_key": "fanqie",
-                "enable": false,
-                "use_proxy": false,
-                "cookies": ""
-            },
-            {
-                "__template_key": "hongguo",
                 "enable": true,
                 "use_proxy": false,
                 "cookies": ""
             },
             {
                 "__template_key": "toutiao",
-                "enable": false,
-                "use_proxy": false
-            },
-            {
-                "__template_key": "douban",
-                "enable": false,
-                "use_proxy": false
-            },
-            {
-                "__template_key": "acfun",
-                "enable": false,
-                "use_proxy": false,
-                "cookies": ""
-            },
-            {
-                "__template_key": "allcpp",
-                "enable": false,
-                "use_proxy": false,
-                "cookies": ""
-            },
-            {
-                "__template_key": "pixiv",
-                "enable": false,
-                "use_proxy": true,
-                "cookies": ""
-            },
-            {
-                "__template_key": "nga",
-                "enable": false,
-                "use_proxy": false,
-                "cookies": ""
-            },
-            {
-                "__template_key": "taptap",
-                "enable": false,
-                "use_proxy": false
-            },
-            {
-                "__template_key": "coolapk",
-                "enable": false,
-                "use_proxy": false
-            },
-            {
-                "__template_key": "miyoushe",
-                "enable": false,
-                "use_proxy": false
-            },
-            {
-                "__template_key": "hupu",
-                "enable": false,
+                "enable": true,
                 "use_proxy": false
             },
             {
                 "__template_key": "csdn",
-                "enable": false,
+                "enable": true,
                 "use_proxy": false,
                 "cookies": "",
                 "login_type": "wechat"
             },
             {
                 "__template_key": "cnblogs",
-                "enable": false,
-                "use_proxy": false,
-                "cookies": "",
-                "user_agent": ""
-            },
-            {
-                "__template_key": "lofter",
-                "enable": false,
-                "use_proxy": false
-            },
-            {
-                "__template_key": "linuxdo",
-                "enable": false,
+                "enable": true,
                 "use_proxy": false,
                 "cookies": "",
                 "user_agent": ""
@@ -1779,60 +1805,37 @@
             },
             {
                 "__template_key": "gitee",
-                "enable": false,
+                "enable": true,
                 "use_proxy": false
             },
             {
                 "__template_key": "gitlab",
-                "enable": false,
+                "enable": true,
                 "use_proxy": false
             },
             {
                 "__template_key": "cnb",
-                "enable": false,
+                "enable": true,
                 "use_proxy": false,
                 "cookies": ""
             },
             {
-                "__template_key": "tiktok",
-                "enable": false,
+                "__template_key": "steam",
+                "enable": true,
+                "use_proxy": true
+            },
+            {
+                "__template_key": "wallpaper",
+                "enable": true,
                 "use_proxy": true,
                 "cookies": "",
-                "video_codec_list": [
-                    "AVC",
-                    "HEV"
-                ]
-            },
-            {
-                "__template_key": "instagram",
-                "enable": false,
-                "use_proxy": true,
-                "cookies": ""
-            },
-            {
-                "__template_key": "x",
-                "enable": false,
-                "use_proxy": true
-            },
-            {
-                "__template_key": "youtube",
-                "enable": false,
-                "use_proxy": true,
-                "cookies": ""
-            },
-            {
-                "__template_key": "v2ex",
-                "enable": false,
-                "use_proxy": true
-            },
-            {
-                "__template_key": "steam",
-                "enable": false,
-                "use_proxy": true
+                "steam_api_key": "",
+                "download_source": false,
+                "unpack_scene": true
             },
             {
                 "__template_key": "telegram",
-                "enable": false,
+                "enable": true,
                 "use_proxy": true,
                 "api_id": "",
                 "api_hash": "",
@@ -1841,13 +1844,10 @@
                 "respect_single_param": false
             },
             {
-                "__template_key": "wallpaper",
-                "enable": false,
-                "use_proxy": true,
-                "cookies": "",
-                "steam_api_key": "",
-                "download_source": false,
-                "unpack_scene": true
+                "__template_key": "qzone",
+                "enable": true,
+                "use_proxy": false,
+                "cookies": ""
             }
         ]
     }
