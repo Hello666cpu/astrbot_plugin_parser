@@ -3,7 +3,6 @@
 import json
 
 import pytest
-
 from data.plugins.astrbot_plugin_parser.core.exception import (
     ContentUnavailableError,
     ParseException,

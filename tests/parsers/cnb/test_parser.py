@@ -3,7 +3,6 @@
 import json
 
 import pytest
-
 from data.plugins.astrbot_plugin_parser.core.exception import (
     ContentUnavailableError,
     ParseException,
@@ -227,7 +226,9 @@ async def test_cnb_repository_private_visibility_is_rejected(
         assert http.get.call_count == calls_before + 1
         page_call = http.get.call_args
         assert page_call.args[0] == REPO_URL
-        assert page_call.kwargs["headers"]["Accept"] == "text/html,application/xhtml+xml"
+        assert page_call.kwargs["headers"]["Accept"] == (
+            "text/html,application/xhtml+xml"
+        )
         assert page_call.kwargs["headers"]["Cookie"] == "cnb_session=session-secret"
 
 

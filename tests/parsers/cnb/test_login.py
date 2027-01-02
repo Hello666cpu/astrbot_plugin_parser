@@ -1,10 +1,7 @@
 """Exercise CNB website QR login."""
 
-import json
-
 import httpx
 import pytest
-
 from data.plugins.astrbot_plugin_parser.core.login.base import (
     LoginPollState,
     PlatformLoginError,

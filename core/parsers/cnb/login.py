@@ -21,7 +21,7 @@ from ...login.base import (
     read_login_response_body,
 )
 from ...login.qr import QRLogin, render_login_qr_png
-from ...models import LoginEvent, LoginStatus
+from ...models import LoginStatus
 from ...utils.cookie import is_safe_cookie_value, parse_cookie_text
 
 
