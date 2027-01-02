@@ -47,7 +47,7 @@ _✨ 万能解析 ✨_
 | <img src="views/parser/logos/douban.png" width="16" height="16" alt=""> 豆瓣 | 🚫 | ✅ | ✅ | ✅ | — |  |
 | <img src="views/parser/logos/nga.png" width="16" height="16" alt=""> NGA | 🚫 | ✅ | ✅ | ✅ | — | 搜索限指定版块近期标题 |
 | <img src="views/parser/logos/taptap.png" width="16" height="16" alt=""> TapTap | ✅ | ✅ | ✅ | ✅ | — | 搜索社区动态和视频帖 |
-| <img src="views/parser/logos/coolapk.png" width="16" height="16" alt=""> 酷安 | 🚫 | ✅ | ✅ | ✅ | — | 公开动态和评论首屏经酷安 1s 读取；搜索经酷安 App 接口，Token 随客户端版本可能失效 |
+| <img src="views/parser/logos/coolapk.png" width="16" height="16" alt=""> 酷安 | 🚫 | ✅ | ✅ | ✅ | — | 仅展示首屏评论 |
 | <img src="views/parser/logos/miyoushe.png" width="16" height="16" alt=""> 米游社 | ✅ | ✅ | ✅ | ✅ | — |  |
 | <img src="views/parser/logos/hupu.png" width="16" height="16" alt=""> 虎扑 | ✅ | ✅ | ✅ | ✅ | — | |
 | <img src="views/parser/logos/linuxdo.png" width="16" height="16" alt=""> LinuxDO | 🚫 | ✅ | ✅ | ✅ | 🚫 | 建议 `curl_cffi>=0.18.0` |
