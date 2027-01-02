@@ -798,10 +798,11 @@ async def test_douyin_qr_login_rejects_mfa_without_supported_verification(
 @pytest.mark.parametrize(
     ("expire_offset", "unit", "expected"),
     [
-        (500, 1, 500),
+        (500, 1, 180),
         (-1, 1, 0),
         (None, 1, 180),
-        (240, 1000, 240),
+        (240, 1000, 180),
+        (10**30, 1, 180),
     ],
 )
 async def test_douyin_qr_login_honours_expire_time(

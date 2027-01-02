@@ -227,7 +227,7 @@ class DouyinLoginProvider(QRLoginProvider):
             if expire_time > 10**12:
                 expire_time //= 1000
             remaining = expire_time - int(time.time())
-            expires_in = max(0, remaining)
+            expires_in = min(self.QR_EXPIRES_IN_SECONDS, max(0, remaining))
         return QRLoginChallenge(
             session_key=session_key,
             image_bytes=qr_image,

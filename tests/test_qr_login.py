@@ -307,10 +307,10 @@ async def test_qr_login_extends_deadline_after_verification_wait(
         error = ""
 
         async def prepare(self):
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.15)
 
         async def wait(self):
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(0.45)
 
         def public_payload(self):
             return {"id": self.id, "available": self.available}
@@ -335,8 +335,9 @@ async def test_qr_login_extends_deadline_after_verification_wait(
                 return LoginPollResult(
                     LoginPollState.WAITING,
                     verification=verification,
-                    extend_seconds=0.5,
+                    extend_seconds=0.6,
                 )
+            await asyncio.sleep(0.3)
             return LoginPollResult(LoginPollState.SUCCESS, "sessionid=new")
 
         async def get_current_user(self, cookie_header):
