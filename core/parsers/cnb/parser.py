@@ -321,10 +321,7 @@ class CNBParser(BaseParser):
         has_cookie = bool(self.cookies.get_cookie_header_for_url(url))
         if has_cookie:
             repo_visibility = await self._fetch_page_visibility(url)
-            if repo_visibility == "secret":
-                raise ContentUnavailableError("密钥仓库不允许解析")
-            if repo_visibility not in ("public", "private", "internal"):
-                raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
+            self._check_public_visibility(repo_visibility)
 
         payload = await self._request_json(url, label=label)
         if not isinstance(payload, dict):
@@ -345,14 +342,7 @@ class CNBParser(BaseParser):
             payload.get("author_context")
         ):
             repo_visibility = await self._fetch_page_visibility(url)
-            if repo_visibility == "secret":
-                raise ContentUnavailableError("密钥仓库不允许解析")
-            if repo_visibility and repo_visibility not in (
-                "public",
-                "private",
-                "internal",
-            ):
-                raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
+            self._check_public_visibility(repo_visibility, allow_empty=True)
         contents = self._body_contents(payload.get("body"), url, markdown=True)
         comment_count = parse_count(payload.get("comment_count"))
         if not is_issue:
@@ -401,10 +391,7 @@ class CNBParser(BaseParser):
         repo_visibility = "public"
         if has_cookie:
             repo_visibility = await self._fetch_page_visibility(url)
-            if repo_visibility == "secret":
-                raise ContentUnavailableError("密钥仓库不允许解析")
-            if repo_visibility not in ("public", "private", "internal"):
-                raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
+            self._check_public_visibility(repo_visibility)
 
         payload = await self._request_json(url, label="仓库")
         if not isinstance(payload, dict):
@@ -419,12 +406,7 @@ class CNBParser(BaseParser):
                 if isinstance(raw_visibility, str)
                 else ""
             )
-            if visibility == "secret":
-                raise ContentUnavailableError("密钥仓库不允许解析")
-            if visibility not in ("public", "private", "internal"):
-                raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
-            if not has_cookie and visibility != "public":
-                raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
+            self._check_public_visibility(visibility)
             if has_cookie and visibility != repo_visibility:
                 raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
 
@@ -892,6 +874,17 @@ class CNBParser(BaseParser):
             return int(parsed.timestamp())
         except (OverflowError, OSError, ValueError):
             return None
+
+    @staticmethod
+    def _check_public_visibility(visibility: str, *, allow_empty: bool = False) -> None:
+        if allow_empty and not visibility:
+            return
+        if visibility == "secret":
+            raise ContentUnavailableError("密钥仓库不允许解析")
+        if visibility in ("private", "internal"):
+            raise ContentUnavailableError("私有仓库不允许解析")
+        if visibility != "public":
+            raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
 
     async def _fetch_page_visibility(self, url: str) -> str:
         try:

@@ -206,33 +206,29 @@ async def test_cnb_repository_parses_metadata_without_cookie(
 
 
 @pytest.mark.asyncio
-async def test_cnb_repository_with_cookie_checks_visibility(
+async def test_cnb_repository_private_visibility_is_rejected(
     make_parser, http, body_response
 ):
     parser = make_parser(CNBParser, cookies="cnb_session=session-secret")
-    page_html = (
+    page_template = (
         '<script id="__NEXT_DATA__" type="application/json">'
         '{"props":{"pageProps":{"layout":{"body":{"waterMark":""}},'
         '"initialState":{"global":{"authInfo":{"slugVisibility":"Private",'
         '"userName":"cnb.dclNHVEUAGA"}}}}}}</script>'
     )
-    http.get.side_effect = [
-        body_response(page_html),
-        body_response(json.dumps(_repo_payload(visibility_level="Private"))),
-    ]
+    for visibility in ("Private", "Internal"):
+        page_html = page_template.replace("Private", visibility)
+        calls_before = http.get.call_count
+        http.get.side_effect = [body_response(page_html)]
 
-    post = await parser.parse(*parser.search_url(REPO_URL))
+        with pytest.raises(ContentUnavailableError, match="私有仓库不允许解析"):
+            await parser.parse(*parser.search_url(REPO_URL))
 
-    assert post.url == REPO_URL
-    assert post.title == "bugcool/TLOC26/Rustlings"
-    assert http.get.call_count == 2
-    page_call, detail_call = http.get.call_args_list
-    assert page_call.args[0] == REPO_URL
-    assert page_call.kwargs["headers"]["Accept"] == "text/html,application/xhtml+xml"
-    assert detail_call.args[0] == REPO_URL
-    assert detail_call.kwargs["headers"]["Accept"] == API_ACCEPT
-    for call in http.get.call_args_list:
-        assert call.kwargs["headers"]["Cookie"] == "cnb_session=session-secret"
+        assert http.get.call_count == calls_before + 1
+        page_call = http.get.call_args
+        assert page_call.args[0] == REPO_URL
+        assert page_call.kwargs["headers"]["Accept"] == "text/html,application/xhtml+xml"
+        assert page_call.kwargs["headers"]["Cookie"] == "cnb_session=session-secret"
 
 
 @pytest.mark.asyncio
@@ -291,6 +287,7 @@ async def test_cnb_repository_rejects_unknown_visibility_or_invalid_path(
     for payload in (
         _repo_payload(visibility_level="Mystery"),
         _repo_payload(visibility_level="Private"),
+        _repo_payload(visibility_level="Internal"),
         _repo_payload(visibility_level=None),
         _repo_payload(path="../etc"),
         _repo_payload(path="single-segment"),
@@ -524,8 +521,8 @@ async def test_cnb_comments_request_carries_configured_cookie(
     page_html = (
         '<script id="__NEXT_DATA__" type="application/json">'
         '{"props":{"pageProps":{"layout":{"body":'
-        '{"waterMark":"cnb.dclNHVEUAGA"}},'
-        '"initialState":{"global":{"authInfo":{"slugVisibility":"Private",'
+        '{"waterMark":""}},'
+        '"initialState":{"global":{"authInfo":{"slugVisibility":"Public",'
         '"userName":"cnb.dclNHVEUAGA"}}}}}}</script>'
     )
     http.get.side_effect = [
@@ -584,24 +581,25 @@ async def test_cnb_public_issue_page_stays_allowed(
 
 
 @pytest.mark.asyncio
-async def test_cnb_private_visibility_is_allowed(
+async def test_cnb_private_visibility_is_rejected(
     make_parser, http, body_response
 ):
     parser = make_parser(CNBParser, cookies="cnb_session=session-secret")
-    page_html = (
+    page_template = (
         '<script id="__NEXT_DATA__" type="application/json">'
         '{"props":{"pageProps":{"layout":{"body":{"waterMark":""}},'
         '"initialState":{"global":{"authInfo":{"slugVisibility":"Private",'
         '"userName":"cnb.dclNHVEUAGA"}}}}}}</script>'
     )
-    http.get.side_effect = [
-        body_response(page_html),
-        body_response(json.dumps(_issue_payload(comment_count=0))),
-    ]
+    for visibility in ("Private", "Internal"):
+        page_html = page_template.replace("Private", visibility)
+        calls_before = http.get.call_count
+        http.get.side_effect = [body_response(page_html)]
 
-    post = await parser.parse(*parser.search_url(ISSUE_URL))
+        with pytest.raises(ContentUnavailableError, match="私有仓库不允许解析"):
+            await parser.parse(*parser.search_url(ISSUE_URL))
 
-    assert post.url == ISSUE_URL
+        assert http.get.call_count == calls_before + 1
 
 
 @pytest.mark.asyncio
