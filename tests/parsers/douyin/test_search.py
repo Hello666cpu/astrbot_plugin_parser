@@ -3,7 +3,11 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from data.plugins.astrbot_plugin_parser.core.exception import ParseException
+from data.plugins.astrbot_plugin_parser.core.exception import (
+    LoginRequiredError,
+    ParseException,
+    VerificationRequiredError,
+)
 from data.plugins.astrbot_plugin_parser.core.models import MediaSource
 from data.plugins.astrbot_plugin_parser.core.parsers.douyin import DouyinParser
 from data.plugins.astrbot_plugin_parser.core.parsers.douyin.abogus import (
@@ -117,6 +121,168 @@ async def test_search_videos_normalizes_results(
 
 
 @pytest.mark.asyncio
+async def test_search_requires_configured_cookie(make_parser_config, http_session):
+    from data.plugins.astrbot_plugin_parser.core.utils.cookie import CookieJar
+
+    config = make_parser_config("douyin")
+    cookiejar = CookieJar(
+        config,
+        config.parser.douyin,
+        domain="douyin.com",
+    )
+    client = DouyinSearchClient(
+        lambda: http_session,
+        cookiejar,
+        retry_times=1,
+        platform=DouyinParser.platform,
+        cover_source=Mock(side_effect=lambda url: MediaSource(AsyncMock(), url=url)),
+    )
+
+    with pytest.raises(LoginRequiredError, match="Cookie"):
+        await client.search_videos("example")
+    http_session.get.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_parser_search_propagates_login_error(make_parser):
+    parser = make_parser(DouyinParser)
+
+    with pytest.raises(LoginRequiredError, match="Cookie"):
+        await parser.search("example")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"status_code": 8, "status_msg": "未登录"},
+        {"status_code": 2483},
+        {"status_code": 1001, "status_msg": "请先登录后重试"},
+        {"status_code": 1001, "message": "login required"},
+    ],
+)
+async def test_search_rejected_credentials_raise_login_required(
+    response, http_session, make_parser_config, payload
+):
+    from data.plugins.astrbot_plugin_parser.core.utils.cookie import CookieJar
+
+    config = make_parser_config("douyin", cookies="sessionid=expired; msToken=cookie_ms")
+    cookiejar = CookieJar(
+        config,
+        config.parser.douyin,
+        domain="douyin.com",
+    )
+    http_session.get.side_effect = None
+    http_session.get.return_value = response(payload)
+    client = DouyinSearchClient(
+        lambda: http_session,
+        cookiejar,
+        retry_times=3,
+        platform=DouyinParser.platform,
+        cover_source=Mock(side_effect=lambda url: MediaSource(AsyncMock(), url=url)),
+    )
+
+    with pytest.raises(LoginRequiredError, match="登录态"):
+        await client.search_videos("example")
+    assert http_session.get.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_search_rejected_verification_raises_verification_required(
+    response, http_session, make_parser_config
+):
+    from data.plugins.astrbot_plugin_parser.core.utils.cookie import CookieJar
+
+    config = make_parser_config("douyin", cookies="sessionid=test; msToken=cookie_ms")
+    cookiejar = CookieJar(
+        config,
+        config.parser.douyin,
+        domain="douyin.com",
+    )
+    http_session.get.side_effect = None
+    http_session.get.return_value = response(
+        {"status_code": 1001, "status_msg": "请完成风控验证"}
+    )
+    client = DouyinSearchClient(
+        lambda: http_session,
+        cookiejar,
+        retry_times=3,
+        platform=DouyinParser.platform,
+        cover_source=Mock(side_effect=lambda url: MediaSource(AsyncMock(), url=url)),
+    )
+
+    with pytest.raises(VerificationRequiredError, match="verification check"):
+        await client.search_videos("example")
+    assert http_session.get.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_search_persistent_rejection_raises_parse_exception(
+    response, http_session, make_parser_config, monkeypatch
+):
+    from data.plugins.astrbot_plugin_parser.core.parsers.douyin import (
+        search as search_module,
+    )
+    from data.plugins.astrbot_plugin_parser.core.utils.cookie import CookieJar
+
+    config = make_parser_config("douyin", cookies="sessionid=test; msToken=cookie_ms")
+    cookiejar = CookieJar(
+        config,
+        config.parser.douyin,
+        domain="douyin.com",
+    )
+    http_session.get.side_effect = None
+    http_session.get.return_value = response(
+        {"status_code": 12345, "status_msg": "temporarily unavailable"}
+    )
+    monkeypatch.setattr(search_module.asyncio, "sleep", AsyncMock())
+    client = DouyinSearchClient(
+        lambda: http_session,
+        cookiejar,
+        retry_times=2,
+        platform=DouyinParser.platform,
+        cover_source=Mock(side_effect=lambda url: MediaSource(AsyncMock(), url=url)),
+    )
+
+    with pytest.raises(ParseException, match="status_code=12345") as excinfo:
+        await client.search_videos("example")
+    assert not isinstance(
+        excinfo.value, (LoginRequiredError, VerificationRequiredError)
+    )
+    assert http_session.get.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_search_exhausted_network_error_raises_parse_exception(
+    http_session, make_parser_config, monkeypatch
+):
+    from data.plugins.astrbot_plugin_parser.core.parsers.douyin import (
+        search as search_module,
+    )
+    from data.plugins.astrbot_plugin_parser.core.utils.cookie import CookieJar
+
+    config = make_parser_config("douyin", cookies="sessionid=test; msToken=cookie_ms")
+    cookiejar = CookieJar(
+        config,
+        config.parser.douyin,
+        domain="douyin.com",
+    )
+    http_session.get.side_effect = RuntimeError("network down")
+    monkeypatch.setattr(search_module.asyncio, "sleep", AsyncMock())
+    client = DouyinSearchClient(
+        lambda: http_session,
+        cookiejar,
+        retry_times=2,
+        platform=DouyinParser.platform,
+        cover_source=Mock(side_effect=lambda url: MediaSource(AsyncMock(), url=url)),
+    )
+
+    with pytest.raises(ParseException, match="请求失败"):
+        await client.search_videos("example")
+    assert http_session.get.call_count == 2
+
+
+@pytest.mark.asyncio
 async def test_search_clamps_page_size_to_max_page_size(
     response, http_session, make_parser_config
 ):
@@ -207,7 +373,7 @@ async def test_search_reports_douyin_verification_check(
         cover_source=Mock(side_effect=lambda url: MediaSource(AsyncMock(), url=url)),
     )
 
-    with pytest.raises(ParseException, match="verification check"):
+    with pytest.raises(VerificationRequiredError, match="verification check"):
         await client.search_videos("example")
 
 

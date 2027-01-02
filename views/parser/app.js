@@ -1149,7 +1149,9 @@ async function loadSearchPage(search, page) {
     if (nextPage) observeNextPage(footer, () => loadSearchPage(search, nextPage));
   } catch (error) {
     if (activeSearch !== search) return;
-    setPaginationStatus(feedback, error?.message === "unsupported" ? "unsupported" : "searchFailed");
+    const statusKey = ["unsupported", "loginRequired", "verificationRequired"].includes(error?.message)
+      ? error.message : "searchFailed";
+    setPaginationStatus(feedback, statusKey === "loginRequired" ? "searchLoginRequired" : statusKey);
     showPageRetry(footer, () => loadSearchPage(search, page));
   } finally {
     if (page === 1) {

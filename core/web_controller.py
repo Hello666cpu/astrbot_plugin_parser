@@ -587,6 +587,10 @@ class WebController:
                 page=page,
                 count=count,
             )
+        except LoginRequiredError:
+            return error_response("loginRequired", status_code=403)
+        except VerificationRequiredError:
+            return error_response("verificationRequired", status_code=403)
         except Exception:
             logger.exception("Parser search failed for %s", platform)
             return error_response("requestFailed", status_code=502)
