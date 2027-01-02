@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from contextlib import aclosing
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 import httpx
@@ -20,6 +21,7 @@ from ...login.base import (
     read_login_response_body,
 )
 from ...login.qr import QRLogin, render_login_qr_png
+from ...models import LoginEvent, LoginStatus
 from ...utils.cookie import is_safe_cookie_value, parse_cookie_text
 
 
@@ -335,6 +337,18 @@ class CNBLoginProvider(QRLoginProvider):
 
 class CNBLogin(QRLogin):
     """Keep CNB's credential check separate from the shared QR flow."""
+
+    QR_READY_MESSAGE = "请使用手机微信 App 扫码验证"
+    SCANNED_MESSAGE = "已扫码，请在手机微信 App 中确认"
+
+    async def run(self):
+        """Add CNB-specific WeChat wording to QR status events."""
+        async for event in super().run():
+            if event.status is LoginStatus.QR_READY:
+                event = replace(event, message=self.QR_READY_MESSAGE)
+            elif event.status is LoginStatus.SCANNED:
+                event = replace(event, message=self.SCANNED_MESSAGE)
+            yield event
 
     async def check(self, raw: str) -> bool | None:
         """Check CNB cookies without changing shared login behavior.

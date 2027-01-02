@@ -299,7 +299,7 @@ WebUI 按页码续载公开一级评论。
 
 扫码登录先以 `Accept: application/json` 请求 `GET /login/state`，读取返回的 `state` 和 `uuid`；该响应同时下发 `__Host-cnb_login_bind` 绑定 Cookie（默认 `Max-Age=600`），后续轮询必须携带。二维码内容由客户端本地生成，固定为 `https://cnb.cool/login/wx/jump?ticket={state}`。轮询请求 `GET /login/state/{state}?uuid={uuid}`，返回 `nickName` 或 `avatar` 时显示已扫码，`confirmed` 为真时保存响应下发的新会话 Cookie，`isExpired` 为真或 HTTP 400 且 `errcode=3`（`state is invalid`）时结束为已过期；轮询遇到临时网络错误或 HTTP 5xx 时返回等待状态继续轮询，永久性协议错误直接失败。登录态通过 `GET /user` 校验并读取 `username`、`nickname`。
 
-`GET /login/state` 和 `/user` 必须发送精确的 `Accept: application/json`；附带 `text/plain` 或 `*/*` 会被 CNB 返回 HTML 登录页。登录成功后保存 Cookie 请求头，并保留 `csrftoken` 供后续需要 CSRF 校验的网页接口使用。
+`GET /login/state` 和 `/user` 必须发送精确的 `Accept: application/json`；附带 `text/plain` 或 `*/*` 会被 CNB 返回 HTML 登录页。登录成功后保存 Cookie 请求头，并保留 `csrftoken` 供后续需要 CSRF 校验的网页接口使用。扫码就绪和已扫码事件由 CNB 登录流程附带平台专属提示“请使用手机微信 App 扫码验证”和“已扫码，请在手机微信 App 中确认”，前端按现有 `message` 字段展示，无需修改共享前端或 i18n。
 
 实现见 [cnb/](core/parsers/cnb/)。测试见 [仓库、Issue 与 Pull Request 解析](tests/parsers/cnb/test_parser.py)、[搜索](tests/parsers/cnb/test_search.py) 和 [扫码登录](tests/parsers/cnb/test_login.py)。
 

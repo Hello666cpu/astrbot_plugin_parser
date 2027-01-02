@@ -14,6 +14,7 @@ from data.plugins.astrbot_plugin_parser.core.login.qr import (
     QRLogin,
     render_login_qr_png,
 )
+from data.plugins.astrbot_plugin_parser.core.models import LoginEvent, LoginStatus
 from data.plugins.astrbot_plugin_parser.core.parsers.cnb import CNBParser
 from data.plugins.astrbot_plugin_parser.core.parsers.cnb.login import (
     CNBCredentialsRejected,
@@ -57,8 +58,29 @@ async def test_parser_exposes_qr_login(make_parser):
     parser = make_parser(CNBParser)
     assert parser.platform.name == "cnb"
     assert parser.platform.display_name == "CNB"
-    assert parser.login_flow.__func__ is QRLogin.run
+    assert parser.login_flow.__func__ is CNBLogin.run
     assert parser.check_login.__func__ is CNBLogin.check
+
+
+@pytest.mark.asyncio
+async def test_cnb_login_adds_platform_status_messages(
+    make_parser_config, monkeypatch
+):
+    async def fake_run(self):
+        yield LoginEvent(LoginStatus.QR_READY, qr_code=b"qr")
+        yield LoginEvent(LoginStatus.SCANNED)
+        yield LoginEvent(LoginStatus.FAILED, message="failed")
+
+    monkeypatch.setattr(QRLogin, "run", fake_run)
+    flow = CNBLogin(make_parser_config("cnb"), CNBLoginProvider)
+    events = [event async for event in flow.run()]
+
+    assert events[0].status is LoginStatus.QR_READY
+    assert events[0].qr_code == b"qr"
+    assert events[0].message == "请使用手机微信 App 扫码验证"
+    assert events[1].status is LoginStatus.SCANNED
+    assert events[1].message == "已扫码，请在手机微信 App 中确认"
+    assert events[2].message == "failed"
 
 
 @pytest.mark.asyncio
