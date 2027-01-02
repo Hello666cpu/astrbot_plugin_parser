@@ -40,10 +40,7 @@ class QRLogin:
             Login events and the credential issued by a confirmed sign-in.
         """
 
-        async def resolve_verification(exc: PlatformVerificationRequired):
-            verification = getattr(exc, "verification", None)
-            if verification is None:
-                return None, None
+        async def prepare_verification(verification):
             prepare = getattr(verification, "prepare", None)
             if callable(prepare):
                 try:
@@ -51,6 +48,12 @@ class QRLogin:
                 except PlatformLoginError as error:
                     return None, LoginEvent(LoginStatus.FAILED, message=str(error))
             return verification, None
+
+        async def resolve_verification(exc: PlatformVerificationRequired):
+            verification = getattr(exc, "verification", None)
+            if verification is None:
+                return None, None
+            return await prepare_verification(verification)
 
         try:
             async with aclosing(self._provider_type(self._config)) as provider:
@@ -123,6 +126,42 @@ class QRLogin:
                                 return
                             restart = True
                             break
+                        if poll.extend_seconds > 0:
+                            deadline = max(
+                                deadline,
+                                loop.time() + poll.extend_seconds,
+                            )
+                        if poll.qr_code is not None:
+                            yield LoginEvent(
+                                LoginStatus.QR_READY,
+                                qr_code=poll.qr_code,
+                                message=poll.message,
+                            )
+                            scanned = False
+                        if poll.verification is not None:
+                            verification, failure = await prepare_verification(
+                                poll.verification
+                            )
+                            if failure is not None:
+                                yield failure
+                                return
+                            if verification is None:
+                                yield LoginEvent(LoginStatus.VERIFICATION_REQUIRED)
+                                return
+                            yield LoginEvent(
+                                LoginStatus.VERIFICATION_REQUIRED,
+                                verification=verification,
+                            )
+                            if not getattr(verification, "available", True):
+                                return
+                            wait = getattr(verification, "wait", None)
+                            try:
+                                if callable(wait):
+                                    await wait()
+                            except PlatformLoginError as error:
+                                yield LoginEvent(LoginStatus.FAILED, message=str(error))
+                                return
+                            continue
                         if poll.state is LoginPollState.SUCCESS:
                             if poll.cookie_header:
                                 yield LoginCredential(poll.cookie_header)

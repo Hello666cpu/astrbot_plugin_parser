@@ -149,7 +149,16 @@
       "searchFailed": "搜索失败，请稍后重试",
       "searchLoginRequired": "搜索需要登录，请先在平台管理中配置 Cookie 或扫码登录",
       "startVerification": "重新打开验证",
-      "verificationFailed": "验证未通过，请重试"
+      "verificationFailed": "验证未通过，请重试",
+      "smsCodeLabel": "短信验证码",
+      "smsCodePlaceholder": "请输入 6 位验证码",
+      "smsCodeVerify": "验证",
+      "smsCodeResend": "重新发送",
+      "smsCodeResending": "发送中…",
+      "smsCodeSent": "验证码已重新发送。",
+      "smsCodeSentTo": "验证码已发送，请输入短信验证码。",
+      "smsCodeHint": "请输入短信验证码。",
+      "smsCodeInvalid": "请输入完整的数字验证码。"
     }
   }
 }
