@@ -20,13 +20,7 @@ from .cache import (
     SearchPageKey,
 )
 from .config import PluginConfig
-from .exception import (
-    ContentUnavailableError,
-    ParseException,
-    SecretRepositoryError,
-    SizeLimitException,
-    UnsupportedLinkError,
-)
+from .exception import ParseException, SizeLimitException, UnsupportedLinkError
 from .models import (
     AudioContent,
     Author,
@@ -290,15 +284,9 @@ class ParserService:
             variant=f"{collection.max_comments}:{collection.fetch_comment_replies}",
         )
 
-        post = await self._cache.get_post(
+        return await self._cache.get_post(
             key, load=partial(parser.parse, keyword, match)
         )
-        visibility = str(getattr(post, "repo_visibility", "") or "").strip().casefold()
-        if visibility == "secret":
-            raise SecretRepositoryError("密钥仓库不允许解析")
-        if visibility and visibility not in ("public", "private", "internal"):
-            raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
-        return post
 
     async def parse_search_result(self, candidate: Post) -> Post:
         """Parse a selected post and fill in metadata from its search result.

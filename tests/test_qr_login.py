@@ -8,13 +8,10 @@ from unittest.mock import AsyncMock
 import pytest
 from PIL import Image
 
-from data.plugins.astrbot_plugin_parser.core.login import qr as qr_module
 from data.plugins.astrbot_plugin_parser.core.login.base import (
     LoginPollResult,
     LoginPollState,
     PlatformBrowserCookieRequired,
-    PlatformLoginError,
-    PlatformTransientLoginError,
     PlatformVerificationRequired,
     QRLoginChallenge,
     QRLoginProvider,
@@ -79,75 +76,6 @@ async def test_qr_login_converts_images_and_closes_provider(
     assert config.get_cookies("zhihu") == (
         "z_c0=new" if outcome == "success" else "z_c0=previous"
     )
-
-
-@pytest.mark.asyncio
-async def test_qr_login_surfaces_platform_error_message(make_parser_config):
-    image = BytesIO()
-    Image.new("RGB", (8, 8)).save(image, format="JPEG")
-
-    class TestProvider(QRLoginProvider):
-        name = "zhihu"
-        display_name = "Zhihu"
-
-        async def create_qr_challenge(self):
-            return QRLoginChallenge("challenge", image.getvalue(), 60)
-
-        async def poll_qr_status(self, session_key):
-            raise PlatformLoginError("CNB 账号已被封禁，无法登录。")
-
-        async def get_current_user(self, cookie_header):
-            raise AssertionError("Unexpected account lookup")
-
-    config = make_parser_config("zhihu", cookies="z_c0=previous")
-    flow = QRLogin(config, TestProvider)
-    async with aclosing(flow.run()) as events:
-        qr = await anext(events)
-        assert qr.status is LoginStatus.QR_READY
-        failed = await anext(events)
-    assert failed.status is LoginStatus.FAILED
-    assert failed.message == "CNB 账号已被封禁，无法登录。"
-
-
-@pytest.mark.asyncio
-async def test_qr_login_retries_transient_poll_errors(make_parser_config, monkeypatch):
-    image = BytesIO()
-    Image.new("RGB", (8, 8)).save(image, format="JPEG")
-    sleeps: list[float] = []
-    real_sleep = asyncio.sleep
-
-    async def fake_sleep(delay):
-        sleeps.append(delay)
-        await real_sleep(0)
-
-    monkeypatch.setattr(qr_module.asyncio, "sleep", fake_sleep)
-    calls = {"poll": 0}
-
-    class TestProvider(QRLoginProvider):
-        name = "zhihu"
-        display_name = "Zhihu"
-
-        async def create_qr_challenge(self):
-            return QRLoginChallenge("challenge", image.getvalue(), 60)
-
-        async def poll_qr_status(self, session_key):
-            calls["poll"] += 1
-            if calls["poll"] == 1:
-                raise PlatformTransientLoginError("temporary failure")
-            return LoginPollResult(LoginPollState.SUCCESS, "z_c0=new")
-
-        async def get_current_user(self, cookie_header):
-            raise AssertionError("Unexpected account lookup")
-
-    config = make_parser_config("zhihu", cookies="z_c0=previous")
-    flow = QRLogin(config, TestProvider)
-    async with aclosing(flow.run()) as events:
-        qr = await anext(events)
-        assert qr.status is LoginStatus.QR_READY
-        credential = await anext(events)
-    assert credential.cookies == "z_c0=new"
-    assert calls["poll"] == 2
-    assert sleeps == [QRLogin.RETRY_INITIAL_DELAY]
 
 
 @pytest.mark.asyncio

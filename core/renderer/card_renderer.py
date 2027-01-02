@@ -7,7 +7,6 @@ from collections.abc import Iterable, Iterator, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from datetime import datetime
-from io import BytesIO
 from itertools import groupby, islice
 from math import isfinite
 from pathlib import Path
@@ -16,7 +15,6 @@ from uuid import uuid4
 
 import blitz_py
 from markupsafe import Markup
-from PIL import Image, ImageDraw, ImageFont
 
 from astrbot.api import logger
 
@@ -347,8 +345,6 @@ class PostCardRenderer:
                     self._page_html(page, markup, translation_map),
                     **options,
                 )
-                if post.watermark.strip():
-                    data = self._apply_watermark(data, post.watermark.strip())
                 path = self.cfg.temp_dir / f"card_{uuid4().hex}.png"
                 paths.append(path)
                 path.write_bytes(data)
@@ -363,58 +359,6 @@ class PostCardRenderer:
             frozenset(content_ids),
             tuple(paths[-comment_pages:]) if comment_pages else (),
         )
-
-    def _apply_watermark(self, data: bytes, text: str) -> bytes:
-        if not self._font or not text.strip():
-            return data
-        try:
-            with Image.open(BytesIO(data)) as source:
-                image = source.convert("RGBA")
-        except (OSError, ValueError):
-            return data
-
-        tile = self._watermark_tile(text.strip())
-        if tile is None:
-            return data
-
-        overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
-        width, height = tile.size
-        for row, y in enumerate(range(-height, image.height + height, height)):
-            offset = 0 if row % 2 == 0 else width // 2
-            for x in range(-width + offset, image.width + width, width):
-                overlay.alpha_composite(tile, (x, y))
-
-        output = Image.alpha_composite(image, overlay).convert("RGB")
-        with BytesIO() as buffer:
-            output.save(buffer, format="PNG", compress_level=1)
-            return buffer.getvalue()
-
-    def _watermark_tile(self, text: str) -> Image.Image | None:
-        assert self._font is not None
-        try:
-            font = ImageFont.truetype(BytesIO(self._font), 14)
-            probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
-            while font.size > 8:
-                left, top, right, bottom = probe.textbbox((0, 0), text, font=font)
-                if right - left <= 220:
-                    break
-                font = ImageFont.truetype(BytesIO(self._font), font.size - 1)
-            left, top, right, bottom = probe.textbbox((0, 0), text, font=font)
-        except OSError:
-            return None
-
-        tile = Image.new("RGBA", (240, 150), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(tile)
-        draw.text(
-            (
-                (240 - (right - left)) / 2 - left,
-                (150 - (bottom - top)) / 2 - top,
-            ),
-            text,
-            font=font,
-            fill=(113, 113, 122, 58),
-        )
-        return tile.rotate(25, resample=Image.Resampling.BICUBIC)
 
     def _paginate(
         self,

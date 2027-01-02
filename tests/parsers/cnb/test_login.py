@@ -8,7 +8,6 @@ import pytest
 from data.plugins.astrbot_plugin_parser.core.login.base import (
     LoginPollState,
     PlatformLoginError,
-    PlatformTransientLoginError,
     PlatformUser,
 )
 from data.plugins.astrbot_plugin_parser.core.login.qr import (
@@ -209,7 +208,6 @@ async def test_cnb_login_maps_expired_and_invalid_state(make_parser_config):
     [
         (400, {"errcode": 10002, "errmsg": "banned"}, "封禁"),
         (400, {"errcode": 5000, "errmsg": "upstream unavailable"}, "upstream"),
-        (502, {"errcode": 5000, "errmsg": "bad gateway"}, "暂时不可用"),
         (
             200,
             {"error": {"code": 10002, "message": "user banned"}},
@@ -238,7 +236,7 @@ async def test_cnb_login_surfaces_poll_errors(
 
 
 @pytest.mark.asyncio
-async def test_cnb_login_marks_transient_poll_errors_for_retry(make_parser_config):
+async def test_cnb_login_keeps_waiting_on_transient_poll_errors(make_parser_config):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/login/state":
             return _challenge_response(request)
@@ -251,12 +249,13 @@ async def test_cnb_login_marks_transient_poll_errors_for_retry(make_parser_confi
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         provider = CNBLoginProvider(make_parser_config("cnb"), client=client)
         challenge = await provider.create_qr_challenge()
-        with pytest.raises(PlatformTransientLoginError, match="暂时不可用"):
-            await provider.poll_qr_status(challenge.session_key)
+        result = await provider.poll_qr_status(challenge.session_key)
+
+    assert result.state == LoginPollState.WAITING
 
 
 @pytest.mark.asyncio
-async def test_cnb_login_marks_network_errors_as_transient(make_parser_config):
+async def test_cnb_login_waiting_on_poll_network_error(make_parser_config):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/login/state":
             return _challenge_response(request)
@@ -265,8 +264,20 @@ async def test_cnb_login_marks_network_errors_as_transient(make_parser_config):
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         provider = CNBLoginProvider(make_parser_config("cnb"), client=client)
         challenge = await provider.create_qr_challenge()
-        with pytest.raises(PlatformTransientLoginError, match="请求失败"):
-            await provider.poll_qr_status(challenge.session_key)
+        result = await provider.poll_qr_status(challenge.session_key)
+
+    assert result.state == LoginPollState.WAITING
+
+
+@pytest.mark.asyncio
+async def test_cnb_login_challenge_surfaces_network_error(make_parser_config):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = CNBLoginProvider(make_parser_config("cnb"), client=client)
+        with pytest.raises(PlatformLoginError, match="请求失败"):
+            await provider.create_qr_challenge()
 
 
 @pytest.mark.asyncio
@@ -415,7 +426,7 @@ async def test_cnb_login_check_returns_false_for_rejected_and_none_for_unknown(
     assert await parser.check_login("cnb_session=unknown") is None
 
     async def fake_transient(self, cookie_header):
-        raise PlatformTransientLoginError("CNB 登录服务请求失败，请稍后重试。")
+        raise PlatformLoginError("CNB 登录服务请求失败，请稍后重试。")
 
     monkeypatch.setattr(CNBLoginProvider, "get_current_user", fake_transient)
     assert await parser.check_login("cnb_session=valid") is None

@@ -17,11 +17,7 @@ from markdown_it import MarkdownIt
 from ...cache import Page, PagePosition
 from ...config import PluginConfig
 from ...downloaders import AiohttpDownloader
-from ...exception import (
-    ContentUnavailableError,
-    ParseException,
-    SecretRepositoryError,
-)
+from ...exception import ContentUnavailableError, ParseException
 from ...models import (
     Author,
     Comment,
@@ -227,7 +223,6 @@ class CNBParser(BaseParser):
             summary=summary,
             author=self._repo_author(path.split("/", 1)[0]),
             favorite_count=parse_count(row.get("star_count")),
-            repo_visibility="public",
         )
 
     @staticmethod
@@ -283,7 +278,6 @@ class CNBParser(BaseParser):
             timestamp=self._timestamp(row.get("created_time")),
             updated_at=self._timestamp(row.get("updated_time")),
             comment_count=parse_count(row.get("comment_counts")),
-            repo_visibility="public",
         )
 
     @staticmethod
@@ -325,15 +319,10 @@ class CNBParser(BaseParser):
         label = "Issue" if is_issue else "Pull Request"
         url = f"{_ORIGIN}/{repo}/-/{resource}/{number}"
         has_cookie = bool(self.cookies.get_cookie_header_for_url(url))
-        watermark = ""
-        is_private = False
-        repo_visibility = "public"
         if has_cookie:
-            watermark, is_private, repo_visibility = await self._fetch_page_info(
-                url, include_watermark=True
-            )
+            repo_visibility = await self._fetch_page_visibility(url)
             if repo_visibility == "secret":
-                raise SecretRepositoryError("密钥仓库不允许解析")
+                raise ContentUnavailableError("密钥仓库不允许解析")
             if repo_visibility not in ("public", "private", "internal"):
                 raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
 
@@ -355,16 +344,15 @@ class CNBParser(BaseParser):
         if not has_cookie and self._context_needs_assistant(
             payload.get("author_context")
         ):
-            watermark, is_private, repo_visibility = await self._fetch_page_info(
-                url, include_watermark=False
-            )
+            repo_visibility = await self._fetch_page_visibility(url)
             if repo_visibility == "secret":
-                raise SecretRepositoryError("密钥仓库不允许解析")
-            if not repo_visibility:
-                repo_visibility = "public"
-            elif repo_visibility not in ("public", "private", "internal"):
+                raise ContentUnavailableError("密钥仓库不允许解析")
+            if repo_visibility and repo_visibility not in (
+                "public",
+                "private",
+                "internal",
+            ):
                 raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
-        is_private = is_private or bool(watermark)
         contents = self._body_contents(payload.get("body"), url, markdown=True)
         comment_count = parse_count(payload.get("comment_count"))
         if not is_issue:
@@ -404,24 +392,17 @@ class CNBParser(BaseParser):
             comment_count=comment_count,
             comments=comments,
             comment_thread=thread,
-            watermark=watermark,
-            is_private=is_private,
-            repo_visibility=repo_visibility,
             extra=extra,
         )
 
     async def _parse_repository(self, repo: str) -> Post:
         url = f"{_ORIGIN}/{repo}"
         has_cookie = bool(self.cookies.get_cookie_header_for_url(url))
-        watermark = ""
-        is_private = False
         repo_visibility = "public"
         if has_cookie:
-            watermark, is_private, repo_visibility = await self._fetch_page_info(
-                url, include_watermark=True
-            )
+            repo_visibility = await self._fetch_page_visibility(url)
             if repo_visibility == "secret":
-                raise SecretRepositoryError("密钥仓库不允许解析")
+                raise ContentUnavailableError("密钥仓库不允许解析")
             if repo_visibility not in ("public", "private", "internal"):
                 raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
 
@@ -432,30 +413,20 @@ class CNBParser(BaseParser):
         if not isinstance(path, str) or re.fullmatch(self._REPO_PATTERN, path) is None:
             raise ContentUnavailableError("CNB 仓库不存在或无法公开访问")
         raw_visibility = payload.get("visibility_level")
-        if has_cookie and raw_visibility in (None, ""):
-            visibility = repo_visibility
-        else:
+        if not (has_cookie and raw_visibility in (None, "")):
             visibility = (
                 raw_visibility.strip().casefold()
                 if isinstance(raw_visibility, str)
                 else ""
             )
             if visibility == "secret":
-                raise SecretRepositoryError("密钥仓库不允许解析")
+                raise ContentUnavailableError("密钥仓库不允许解析")
             if visibility not in ("public", "private", "internal"):
                 raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
-            if not has_cookie:
-                if visibility != "public":
-                    raise ContentUnavailableError(
-                        "无法确认 CNB 仓库可见性，已拒绝解析"
-                    )
-                repo_visibility = "public"
-                is_private = False
-            elif visibility != repo_visibility:
+            if not has_cookie and visibility != "public":
                 raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
-            else:
-                is_private = visibility != "public"
-        is_private = is_private or bool(watermark) or repo_visibility != "public"
+            if has_cookie and visibility != repo_visibility:
+                raise ContentUnavailableError("无法确认 CNB 仓库可见性，已拒绝解析")
 
         canonical_url = f"{_ORIGIN}/{path}"
         if not is_trusted_https_url(canonical_url, ("cnb.cool",)):
@@ -486,9 +457,6 @@ class CNBParser(BaseParser):
                 payload.get("updated_at") or payload.get("last_updated_at")
             ),
             favorite_count=parse_count(payload.get("star_count")),
-            watermark=watermark,
-            is_private=is_private,
-            repo_visibility=repo_visibility,
             extra=extra,
         )
 
@@ -539,7 +507,7 @@ class CNBParser(BaseParser):
 
         url = f"{_ORIGIN}/{repo}/-/{resource}/{number}"
         if not self._assistant_nickname and self._rows_need_assistant(rows):
-            await self._fetch_page_info(url, include_watermark=False)
+            await self._fetch_page_visibility(url)
         items: list[Comment] = []
         for activity in rows:
             if isinstance(activity, dict):
@@ -925,67 +893,44 @@ class CNBParser(BaseParser):
         except (OverflowError, OSError, ValueError):
             return None
 
-    async def _fetch_page_info(
-        self, url: str, *, include_watermark: bool
-    ) -> tuple[str, bool, str]:
+    async def _fetch_page_visibility(self, url: str) -> str:
         try:
             raw = await self._request_bytes(url, label="页面", accept=_HTML_ACCEPT)
         except (ContentUnavailableError, ParseException):
-            return "", False, ""
-        (
-            watermark,
-            assistant_name,
-            assistant_nickname,
-            is_private,
-            visibility,
-        ) = self._extract_page_metadata(raw.decode("utf-8", errors="replace"))
+            return ""
+        assistant_name, assistant_nickname, visibility = self._extract_page_metadata(
+            raw.decode("utf-8", errors="replace")
+        )
         if assistant_name:
             self._assistant_name = assistant_name
         if assistant_nickname:
             self._assistant_nickname = assistant_nickname
-        return (watermark if include_watermark else ""), is_private, visibility
+        return visibility
 
     @classmethod
-    def _extract_page_metadata(
-        cls, text: str
-    ) -> tuple[str, str, str, bool, str]:
+    def _extract_page_metadata(cls, text: str) -> tuple[str, str, str]:
         match = re.search(
             r'<script[^>]*\bid=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>',
             text,
             re.S | re.I,
         )
         if match is None:
-            return "", "", "", False, ""
+            return "", "", ""
         try:
             data = json.loads(match.group(1))
         except (TypeError, ValueError):
-            return "", "", "", False, ""
-        watermark = ""
+            return "", "", ""
         assistant_name = ""
         assistant_nickname = ""
-        auth_user_name = ""
         visibility = ""
         stack: list[object] = [data]
         while stack:
             value = stack.pop()
             if isinstance(value, dict):
                 for key, item in value.items():
-                    if key == "waterMark" and not watermark:
-                        if isinstance(item, str) and (
-                            candidate := " ".join(item.split())
-                        ):
-                            watermark = candidate[:200]
-                    elif key == "slugVisibility" and not visibility:
+                    if key == "slugVisibility" and not visibility:
                         if isinstance(item, str):
                             visibility = item.strip().casefold()
-                    elif key == "authInfo" and isinstance(item, dict):
-                        if not auth_user_name:
-                            for name_key in ("userName", "username"):
-                                name = item.get(name_key)
-                                if isinstance(name, str) and name.strip():
-                                    auth_user_name = name.strip()[:200]
-                                    break
-                        stack.append(item)
                     elif key == "codeAssistantShowInfo" and isinstance(item, dict):
                         if not assistant_name and isinstance(item.get("name"), str):
                             assistant_name = item["name"].strip()
@@ -1001,14 +946,7 @@ class CNBParser(BaseParser):
                 stack.extend(
                     item for item in value if isinstance(item, (dict, list))
                 )
-        is_private = visibility in ("private", "internal")
-        if not watermark and is_private and auth_user_name:
-            watermark = auth_user_name
-        return watermark, assistant_name, assistant_nickname, is_private, visibility
-
-    @classmethod
-    def _extract_watermark(cls, text: str) -> str:
-        return cls._extract_page_metadata(text)[0]
+        return assistant_name, assistant_nickname, visibility
 
     async def _request_json(
         self,

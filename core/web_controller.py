@@ -34,7 +34,6 @@ from .exception import (
     DownloadLimitException,
     LoginRequiredError,
     ParseException,
-    SecretRepositoryError,
     UnsupportedLinkError,
     VerificationRequiredError,
 )
@@ -294,9 +293,6 @@ class ParseJob:
     result: dict | None = None
     post: Post | None = None
     error: str | None = None
-    request_text: str = ""
-    request_platform: str | None = None
-    candidate_post: Post | None = None
     items: list[WebItem] = field(default_factory=list)
     assets: dict[MediaSource, WebAsset] = field(default_factory=dict)
     items_by_source: dict[MediaSource, list[WebItem]] = field(default_factory=dict)
@@ -387,12 +383,6 @@ class WebController:
                 "Load a search cover or author avatar",
             ),
             ("/parse", self.parse, ["POST"], "Start link parsing"),
-            (
-                "/parse/confirm",
-                self.parse_confirm,
-                ["POST"],
-                "Confirm parsing a private repository",
-            ),
             ("/result", self.result, ["GET"], "Read a parse result"),
             ("/comments", self.comments, ["GET"], "Load a comment page"),
             ("/translate", self.translate, ["POST"], "Translate parsed text"),
@@ -703,61 +693,17 @@ class WebController:
             del self.jobs[oldest]
 
         key = uuid4().hex
-        stripped_text = text.strip()
-        candidate_post = candidate.post if candidate else None
-        job = ParseJob(
-            owner=request.username,
-            request_text=stripped_text,
-            request_platform=platform,
-            candidate_post=candidate_post,
-        )
+        job = ParseJob(owner=request.username)
         self.jobs[key] = job
         job.task = asyncio.create_task(
             self._parse_job(
                 job,
-                stripped_text,
+                text.strip(),
                 platform,
-                candidate=candidate_post,
+                candidate=candidate.post if candidate else None,
             )
         )
         return json_response({"id": key})
-
-    async def parse_confirm(self):
-        """Confirm or cancel parsing a private repository result."""
-        payload = await request.json(default={})
-        if not isinstance(payload, dict):
-            return error_response("invalidInput", status_code=400)
-        job_id = payload.get("id")
-        confirm = payload.get("confirm")
-        if (
-            not isinstance(job_id, str)
-            or not job_id
-            or not isinstance(confirm, bool)
-        ):
-            return error_response("invalidInput", status_code=400)
-        job = self.jobs.get(job_id)
-        now = monotonic()
-        if (
-            job is None
-            or job.owner != request.username
-            or (job.expires and job.expires <= now)
-            or job.status != "confirm"
-        ):
-            return error_response("expiredResult", status_code=404)
-        if not confirm:
-            self.jobs.pop(job_id, None)
-            return json_response({"status": "cancelled"})
-        job.status = "parsing"
-        job.task = asyncio.create_task(
-            self._parse_job(
-                job,
-                job.request_text,
-                job.request_platform,
-                candidate=job.candidate_post,
-                confirmed=True,
-            )
-        )
-        return json_response({"status": "parsing"})
 
     async def samples(self):
         """Return all test cases for each enabled platform."""
@@ -1142,7 +1088,6 @@ class WebController:
         platform: str | None = None,
         *,
         candidate: Post | None = None,
-        confirmed: bool = False,
     ) -> None:
         add_item = job.add_item
         add_image = job.add_image
@@ -1286,7 +1231,7 @@ class WebController:
                 )
                 job.comment_cursors[comment_cursor] = feed
 
-            result = {
+            return {
                 "platform": asdict(post.platform),
                 "source_id": post.source_id,
                 "author": author,
@@ -1310,9 +1255,6 @@ class WebController:
                 "share_count": post.share_count,
                 "approximate_counts": interaction_count_labels(post.approximate_counts),
             }
-            if post.watermark:
-                result["watermark"] = post.watermark
-            return result
 
         try:
             async with asyncio.timeout(_PARSE_JOB_TIMEOUT):
@@ -1320,12 +1262,6 @@ class WebController:
                     post = await self.service.parse_url(text, platform_name=platform)
                 else:
                     post = await self.service.parse_search_result(candidate)
-                if getattr(post, "repo_visibility", "") == "secret":
-                    job.error = "secretRepositoryForbidden"
-                    return
-                if getattr(post, "is_private", False) and not confirmed:
-                    job.status = "confirm"
-                    return
                 job.result = serialize_preview(post)
                 job.post = post
                 if sources := tuple(job.assets):
@@ -1344,8 +1280,6 @@ class WebController:
             job.error = "loginRequired"
         except VerificationRequiredError:
             job.error = "verificationRequired"
-        except SecretRepositoryError:
-            job.error = "secretRepositoryForbidden"
         except ContentUnavailableError:
             job.error = "contentUnavailable"
         except ParseException:

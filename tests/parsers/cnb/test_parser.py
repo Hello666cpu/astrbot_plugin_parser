@@ -7,7 +7,6 @@ import pytest
 from data.plugins.astrbot_plugin_parser.core.exception import (
     ContentUnavailableError,
     ParseException,
-    SecretRepositoryError,
 )
 from data.plugins.astrbot_plugin_parser.core.models import (
     CommentThread,
@@ -198,9 +197,6 @@ async def test_cnb_repository_parses_metadata_without_cookie(
     assert post.updated_at == 1767344400
     assert post.favorite_count == 2
     assert post.extra == {"info": "Rust · MIT · Fork 3"}
-    assert post.watermark == ""
-    assert post.is_private is False
-    assert post.repo_visibility == "public"
 
     call = http.get.call_args_list[0]
     assert call.args[0] == REPO_URL
@@ -210,7 +206,7 @@ async def test_cnb_repository_parses_metadata_without_cookie(
 
 
 @pytest.mark.asyncio
-async def test_cnb_repository_with_cookie_checks_visibility_and_watermark(
+async def test_cnb_repository_with_cookie_checks_visibility(
     make_parser, http, body_response
 ):
     parser = make_parser(CNBParser, cookies="cnb_session=session-secret")
@@ -228,9 +224,7 @@ async def test_cnb_repository_with_cookie_checks_visibility_and_watermark(
     post = await parser.parse(*parser.search_url(REPO_URL))
 
     assert post.url == REPO_URL
-    assert post.watermark == "cnb.dclNHVEUAGA"
-    assert post.is_private is True
-    assert post.repo_visibility == "private"
+    assert post.title == "bugcool/TLOC26/Rustlings"
     assert http.get.call_count == 2
     page_call, detail_call = http.get.call_args_list
     assert page_call.args[0] == REPO_URL
@@ -242,7 +236,7 @@ async def test_cnb_repository_with_cookie_checks_visibility_and_watermark(
 
 
 @pytest.mark.asyncio
-async def test_cnb_repository_public_page_without_watermark_stays_plain(
+async def test_cnb_repository_public_page_stays_allowed(
     make_parser, http, body_response
 ):
     parser = make_parser(CNBParser, cookies="cnb_session=session-secret")
@@ -259,9 +253,7 @@ async def test_cnb_repository_public_page_without_watermark_stays_plain(
 
     post = await parser.parse(*parser.search_url(REPO_URL))
 
-    assert post.watermark == ""
-    assert post.is_private is False
-    assert post.repo_visibility == "public"
+    assert post.url == REPO_URL
 
 
 @pytest.mark.asyncio
@@ -278,7 +270,7 @@ async def test_cnb_repository_secret_visibility_is_rejected(
     )
     http.get.side_effect = [body_response(page_html)]
 
-    with pytest.raises(SecretRepositoryError, match="密钥仓库不允许解析"):
+    with pytest.raises(ContentUnavailableError, match="密钥仓库不允许解析"):
         await parser.parse(*parser.search_url(REPO_URL))
 
     assert http.get.call_count == 1
@@ -287,7 +279,7 @@ async def test_cnb_repository_secret_visibility_is_rejected(
     http.get.side_effect = [
         body_response(json.dumps(_repo_payload(visibility_level="Secret")))
     ]
-    with pytest.raises(SecretRepositoryError, match="密钥仓库不允许解析"):
+    with pytest.raises(ContentUnavailableError, match="密钥仓库不允许解析"):
         await anonymous.parse(*anonymous.search_url(REPO_URL))
 
 
@@ -545,8 +537,6 @@ async def test_cnb_comments_request_carries_configured_cookie(
     post = await parser.parse(*parser.search_url(ISSUE_URL))
 
     assert [comment.text.strip() for comment in post.comments] == ["评论"]
-    assert post.watermark == "cnb.dclNHVEUAGA"
-    assert post.is_private is True
     assert http.get.call_count == 3
     page_call = http.get.call_args_list[0]
     assert page_call.args[0] == ISSUE_URL
@@ -558,7 +548,7 @@ async def test_cnb_comments_request_carries_configured_cookie(
 
 
 @pytest.mark.asyncio
-async def test_cnb_watermark_page_failure_refuses_parse(
+async def test_cnb_visibility_page_failure_refuses_parse(
     make_parser, http, response
 ):
     parser = make_parser(CNBParser, cookies="cnb_session=session-secret")
@@ -573,7 +563,7 @@ async def test_cnb_watermark_page_failure_refuses_parse(
 
 
 @pytest.mark.asyncio
-async def test_cnb_public_page_without_watermark_stays_plain(
+async def test_cnb_public_issue_page_stays_allowed(
     make_parser, http, body_response
 ):
     parser = make_parser(CNBParser, cookies="cnb_session=session-secret")
@@ -590,13 +580,11 @@ async def test_cnb_public_page_without_watermark_stays_plain(
 
     post = await parser.parse(*parser.search_url(ISSUE_URL))
 
-    assert post.watermark == ""
-    assert post.is_private is False
-    assert post.repo_visibility == "public"
+    assert post.url == ISSUE_URL
 
 
 @pytest.mark.asyncio
-async def test_cnb_private_visibility_without_watermark_uses_login_name(
+async def test_cnb_private_visibility_is_allowed(
     make_parser, http, body_response
 ):
     parser = make_parser(CNBParser, cookies="cnb_session=session-secret")
@@ -613,9 +601,7 @@ async def test_cnb_private_visibility_without_watermark_uses_login_name(
 
     post = await parser.parse(*parser.search_url(ISSUE_URL))
 
-    assert post.watermark == "cnb.dclNHVEUAGA"
-    assert post.is_private is True
-    assert post.repo_visibility == "private"
+    assert post.url == ISSUE_URL
 
 
 @pytest.mark.asyncio
@@ -634,7 +620,7 @@ async def test_cnb_secret_visibility_is_rejected(
         body_response(page_html),
     ]
 
-    with pytest.raises(SecretRepositoryError, match="密钥仓库不允许解析"):
+    with pytest.raises(ContentUnavailableError, match="密钥仓库不允许解析"):
         await parser.parse(*parser.search_url(ISSUE_URL))
 
     assert http.get.call_count == 1

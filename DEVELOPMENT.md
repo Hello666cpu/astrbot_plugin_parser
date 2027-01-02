@@ -427,8 +427,6 @@ except ServiceUnavailableError:
 
 帖子级互动量使用 `Post.like_count`、`Post.favorite_count` 和 `Post.share_count`。解析器从已有的帖子或搜索响应中读取计数，保留明确的 `0`，缺省或无法解析时使用 `None`。平台提供缩写计数时，换算和保留原文的规则见对应平台说明。公开服务响应省略未知的互动量字段。 [平台说明](PARSERS.md)
 
-`Post.watermark` 保存平台要求展示的防泄漏水印文字（如 CNB 私有仓库的登录账号名）。WebUI 在结果区域平铺展示，聊天信息卡在每页图像上叠加斜向水印；公开服务响应的 `watermark` 字段仅在非空时返回。`Post.is_private` 标记内容来自私有仓库，`Post.repo_visibility` 记录具体可见性（`public`/`private`/`internal`/`secret`）：CNB 密钥仓库（`Secret`）在解析阶段直接抛出 `SecretRepositoryError`，不创建 Post、不加载评论，任何聊天、LLM 工具、WebUI 或公共 API 入口都不允许解析，集中防御位于 `ParserService._parse_match`（并仅允许 `public`/`private`/`internal` 可见性）；私有仓库（`Private`/`Internal`）在聊天中由插件先发送“检测到 CNB 私有仓库链接”确认提示，仅同一会话、同一发送者在 120 秒内回复「确认」后才发送结果；WebUI 结果任务先返回 `status="confirm"` 且不携带结果内容，客户端通过插件 API `parse/confirm` 提交确认后才生成结果。
-
 公开接口在 `contents` 对应位置用 `kind="post_reference"` 返回 `relation` 和嵌套的 `post`。`kind="markdown"` 保留原 Markdown，`kind="text"` 表示普通文本。图片和视频可带 `width`、`height`，音频可带 `title`、`duration` 和 `transcript`。
 
 视频章节保留标题和起止秒数。字幕轨保留语言、格式、名称、来源和是否为自动字幕，使用 `SubtitleTrack.source` 按需加载。公开接口提供轨道 URL，`download_media=True` 时仍由调用方选择是否获取字幕。

@@ -1,4 +1,4 @@
-import { confirmParse, downloadMedia, getComments, getResult, getSearchThumbnail, searchMedia, startParse, translateContent } from "./api.js";
+import { downloadMedia, getComments, getResult, getSearchThumbnail, searchMedia, startParse, translateContent } from "./api.js";
 import { renderGallery } from "./gallery.js";
 import { setIcon } from "./icons.js";
 import { createInterpretationControls } from "./interpretation.js";
@@ -11,9 +11,6 @@ const status = byId("status");
 const results = byId("results");
 const resultContent = byId("result-content");
 const imageDialog = byId("image-dialog");
-const confirmDialog = byId("confirm-dialog");
-const confirmOk = byId("confirm-ok");
-const confirmCancel = byId("confirm-cancel");
 const imageDownloadAction = byId("image-download-action");
 const imageDownloadStatus = byId("image-download-status");
 const imagePreviewStatus = byId("image-preview-status");
@@ -931,21 +928,6 @@ function renderResult(data, fallbackUrl = "") {
     updateCommentPagination();
     panel.append(section);
   }
-  const watermark = typeof data.watermark === "string" ? data.watermark.trim() : "";
-  if (watermark) {
-    const escaped = watermark.replace(/[&<>"']/g, (char) => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&apos;",
-    })[char]);
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="150"><text x="120" y="75" text-anchor="middle" dominant-baseline="middle" transform="rotate(-25 120 75)" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="#71717a" fill-opacity="0.45">${escaped}</text></svg>`;
-    const layer = makeElement("div", "result-watermark");
-    layer.setAttribute("aria-hidden", "true");
-    layer.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
-    panel.append(layer);
-  }
   return panel;
 }
 
@@ -1004,19 +986,6 @@ function runDefaultAction() {
   if (action === "parse") return parseInput(input.value);
 }
 
-function askPrivateConfirmation() {
-  return new Promise((resolve) => {
-    if (confirmDialog.open) confirmDialog.close();
-    confirmDialog.returnValue = "";
-    const onClose = () => {
-      confirmDialog.removeEventListener("close", onClose);
-      resolve(confirmDialog.returnValue === "confirm");
-    };
-    confirmDialog.addEventListener("close", onClose);
-    confirmDialog.showModal();
-  });
-}
-
 async function parseInput(text, platform, candidateId) {
   if (busy || !text.trim()) return;
   busy = true;
@@ -1038,7 +1007,6 @@ async function parseInput(text, platform, candidateId) {
   try {
     const { id } = await startParse({ text: inputText, platform, candidateId });
     currentJob = id;
-    let privateConfirmed = false;
     while (true) {
       const state = await getResult(id);
       mergeMedia(state.media);
@@ -1049,19 +1017,6 @@ async function parseInput(text, platform, candidateId) {
       if (state.result && !resultData) {
         resultData = state.result;
         showResult();
-      }
-      if (state.status === "confirm" && !privateConfirmed) {
-        updateStatus("privateConfirmPending");
-        const confirmed = await askPrivateConfirmation();
-        if (currentJob !== id) break;
-        await confirmParse(id, confirmed);
-        if (!confirmed) {
-          updateStatus("privateConfirmCancelled");
-          break;
-        }
-        privateConfirmed = true;
-        updateStatus("parsing");
-        continue;
       }
       for (const update of mediaUpdates) update();
       if (state.status === "failed" || state.status === "done") {
@@ -1356,14 +1311,6 @@ for (const node of document.querySelectorAll("[data-icon]")) setIcon(node, node.
 for (const node of document.querySelectorAll("[data-close]")) {
   node.addEventListener("click", () => byId(node.dataset.close).close());
 }
-confirmOk.addEventListener("click", () => {
-  confirmDialog.returnValue = "confirm";
-  confirmDialog.close();
-});
-confirmCancel.addEventListener("click", () => {
-  confirmDialog.returnValue = "cancel";
-  confirmDialog.close();
-});
 galleryPrevious.addEventListener("click", () => selectPreview(previewPosition - 1));
 galleryNext.addEventListener("click", () => selectPreview(previewPosition + 1));
 videoFullscreen.addEventListener("click", async () => {

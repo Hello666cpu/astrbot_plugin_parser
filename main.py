@@ -2,7 +2,6 @@ import re
 from asyncio import to_thread
 from contextlib import aclosing
 from functools import partial
-from time import monotonic
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import filter
@@ -19,7 +18,6 @@ from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
 from astrbot.core.star.filter.command import GreedyStr
 
 from .core.config import PluginConfig
-from .core.exception import SecretRepositoryError
 from .core.interpret import InterpretError, InterpretService
 from .core.models import LoginStatus, Post
 from .core.parsers import QQChannelParser
@@ -79,38 +77,6 @@ SEARCH_PLATFORM_BY_COMMAND = {
     for command, platform_name in SEARCH_COMMANDS.items()
     for alias in (command, command.lower())
 }
-PRIVATE_CONFIRM_TTL = 120.0
-_PRIVATE_CONFIRM_WORDS = frozenset(
-    {
-        "确认",
-        "确认解析",
-        "继续",
-        "继续解析",
-        "是",
-        "是的",
-        "好",
-        "好的",
-        "同意",
-        "yes",
-        "y",
-        "ok",
-        "confirm",
-    }
-)
-_PRIVATE_CANCEL_WORDS = frozenset(
-    {
-        "取消",
-        "取消解析",
-        "放弃",
-        "否",
-        "不",
-        "不用",
-        "算了",
-        "no",
-        "n",
-        "cancel",
-    }
-)
 
 
 class ParserPlugin(Star):
@@ -136,9 +102,6 @@ class ParserPlugin(Star):
             translator=self.translator,
             interpret_service=self.interpret_service,
         )
-        self._pending_confirmations: dict[
-            tuple[str, str], tuple[Post, float]
-        ] = {}
 
     async def initialize(self) -> None:
         """Start the parser service when AstrBot loads the plugin."""
@@ -387,96 +350,6 @@ class ParserPlugin(Star):
                 elif message := status_messages.get(update.status):
                     yield event.plain_result(message)
 
-    @staticmethod
-    def _event_sender_id(event: AstrMessageEvent) -> str:
-        getter = getattr(event, "get_sender_id", None)
-        if not callable(getter):
-            return ""
-        try:
-            value = getter()
-        except Exception:
-            return ""
-        return str(value) if value is not None else ""
-
-    @staticmethod
-    def _confirmation_choice(text: str) -> str:
-        return re.sub(r"[\s。.!！~～,，、]+", "", text).casefold()
-
-    def _pending_confirmation_store(
-        self,
-    ) -> dict[tuple[str, str], tuple[Post, float]]:
-        store = getattr(self, "_pending_confirmations", None)
-        if store is None:
-            store = {}
-            self._pending_confirmations = store
-        now = monotonic()
-        for key, (_, expires) in list(store.items()):
-            if expires <= now:
-                store.pop(key, None)
-        return store
-
-    async def _request_private_confirmation(
-        self, event: AstrMessageEvent, post: Post
-    ) -> None:
-        store = self._pending_confirmation_store()
-        key = (event.unified_msg_origin, self._event_sender_id(event))
-        store[key] = (post, monotonic() + PRIVATE_CONFIRM_TTL)
-        platform = getattr(getattr(post, "platform", None), "display_name", "")
-        prefix = f"{platform} " if platform else ""
-        await event.send(
-            event.plain_result(
-                f"检测到 {prefix}私有仓库链接，解析结果可能包含敏感内容。"
-                f"请在 {int(PRIVATE_CONFIRM_TTL)} 秒内回复「确认」继续解析，"
-                "回复「取消」放弃。"
-            )
-        )
-
-    async def _handle_pending_confirmation(
-        self, event: AstrMessageEvent, text: str
-    ) -> bool:
-        key = (event.unified_msg_origin, self._event_sender_id(event))
-        store = self._pending_confirmation_store()
-        pending = store.get(key)
-        if pending is None:
-            return False
-        post, expires = pending
-        if expires <= monotonic():
-            store.pop(key, None)
-            return False
-        choice = self._confirmation_choice(text)
-        if choice in _PRIVATE_CONFIRM_WORDS or choice.startswith(
-            ("确认", "继续")
-        ):
-            store.pop(key, None)
-            if getattr(post, "repo_visibility", "") == "secret":
-                await event.send(event.plain_result("密钥仓库不允许解析"))
-                event.stop_event()
-                return True
-            sent = await self._send_parsed_post(event, post)
-            if not sent:
-                await event.send(event.plain_result("私有仓库内容发送失败，请稍后重试"))
-            event.stop_event()
-            return True
-        if choice in _PRIVATE_CANCEL_WORDS or choice.startswith(("取消", "放弃")):
-            store.pop(key, None)
-            await event.send(event.plain_result("已取消解析私有仓库链接"))
-            event.stop_event()
-            return True
-        # A different message supersedes the pending confirmation.
-        store.pop(key, None)
-        return False
-
-    async def _send_post_with_confirmation(
-        self, event: AstrMessageEvent, post: Post
-    ) -> bool:
-        if getattr(post, "repo_visibility", "") == "secret":
-            await event.send(event.plain_result("密钥仓库不允许解析"))
-            return False
-        if getattr(post, "is_private", False):
-            await self._request_private_confirmation(event, post)
-            return False
-        return await self._send_parsed_post(event, post)
-
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_message(self, event: AstrMessageEvent) -> None:
         """监听消息，检测链接"""
@@ -492,8 +365,6 @@ class ParserPlugin(Star):
             return
 
         text = event.message_str
-        if await self._handle_pending_confirmation(event, text):
-            return
         self_id = event.get_self_id()
         mentioned_ids: set[str] = set()
         for seg in chain:
@@ -605,18 +476,14 @@ class ParserPlugin(Star):
                     f"search:{search_card.platform}:{target}",
                     partial(self._parse_share_card, search_card, target),
                 )
-        try:
-            await self.service.parse_message(
-                text,
-                session_id,
-                before_parse=before_parse,
-                preferred=preferred,
-                fallback=fallback,
-                send_post=partial(self._send_post_with_confirmation, event),
-            )
-        except SecretRepositoryError:
-            await event.send(event.plain_result("密钥仓库不允许解析"))
-            event.stop_event()
+        await self.service.parse_message(
+            text,
+            session_id,
+            before_parse=before_parse,
+            preferred=preferred,
+            fallback=fallback,
+            send_post=partial(self._send_parsed_post, event),
+        )
 
     @staticmethod
     def _first_post_link(text: str) -> str:
@@ -806,21 +673,10 @@ class ParserPlugin(Star):
         """
         try:
             post = await self.service.parse_url(url)
-            if getattr(post, "repo_visibility", "") == "secret":
-                return "Secret repository links are forbidden and cannot be parsed."
-            if getattr(post, "is_private", False):
-                await self._request_private_confirmation(event, post)
-                return (
-                    "Private repository link detected. A confirmation prompt was "
-                    "sent to the user; they must reply 确认 before the content can "
-                    "be sent."
-                )
             sent = await self._send_parsed_post(event, post)
             if not sent:
                 return "Media parsing completed, but sending failed."
             return "Media parsed and sent successfully."
-        except SecretRepositoryError:
-            return "Secret repository links are forbidden and cannot be parsed."
         except Exception as exc:
             logger.error("[LLM Tool] Failed to parse URL %s: %s", url, exc)
             return f"Failed to parse media URL: {exc}"

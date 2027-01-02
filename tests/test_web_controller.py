@@ -26,7 +26,6 @@ from data.plugins.astrbot_plugin_parser.core.exception import (
     ContentUnavailableError,
     LoginRequiredError,
     ParseException,
-    SecretRepositoryError,
     SizeLimitException,
     UnsupportedLinkError,
     VerificationRequiredError,
@@ -923,7 +922,6 @@ async def test_webp_comment_sticker_has_preview_without_system_mime_mapping(
         (LoginRequiredError("credentials"), "loginRequired"),
         (VerificationRequiredError("challenge"), "verificationRequired"),
         (ContentUnavailableError("missing"), "contentUnavailable"),
-        (SecretRepositoryError("密钥仓库不允许解析"), "secretRepositoryForbidden"),
         (ParseException("parse error"), "parseFailed"),
         (RuntimeError("internal details"), "parseFailed"),
     ],
@@ -1876,118 +1874,6 @@ async def test_web_registers_chinese_text_for_non_chinese_target(
     system_prompt = provider.calls[0]["system_prompt"]
     assert isinstance(system_prompt, str)
     assert "翻译为 en-GB，" in system_prompt
-
-
-@pytest.mark.asyncio
-async def test_private_repository_result_requires_second_confirmation(
-    controller: WebController, monkeypatch: pytest.MonkeyPatch
-):
-    platform = Platform("cnb", "CNB")
-    post = Post(
-        platform,
-        title="Private issue",
-        contents=[TextContent("Secret body")],
-        is_private=True,
-    )
-    parse = AsyncMock(return_value=post)
-    monkeypatch.setattr(controller.service, "parse_url", parse)
-    monkeypatch.setattr(controller.service, "enabled_platforms", lambda: [platform])
-
-    with bind_request({"text": "https://cnb.cool/SOMCP/TEST/-/issues/1"}):
-        response = await controller.parse()
-    assert response.status_code == 200
-    key = json.loads(bytes(response.body))["id"]
-    job = controller.jobs[key]
-    await job.task
-    assert job.status == "confirm"
-    assert job.result is None
-
-    with bind_request(query=f"id={key}"):
-        response = await controller.result()
-    data = json.loads(bytes(response.body))
-    assert data["status"] == "confirm"
-    assert data["result"] is None
-    assert data["media"] == []
-
-    with bind_request({"id": key, "confirm": True}, username="other"):
-        response = await controller.parse_confirm()
-    assert response.status_code == 404
-    assert controller.jobs[key] is job
-    assert job.status == "confirm"
-
-    with bind_request({"id": key, "confirm": True}):
-        response = await controller.parse_confirm()
-    assert response.status_code == 200
-    assert job.status == "parsing"
-    await job.task
-    assert job.status == "done"
-    assert job.result is not None
-    assert job.result["title"] == "Private issue"
-    assert parse.await_count == 2
-
-
-@pytest.mark.asyncio
-async def test_secret_repository_result_is_forbidden(
-    controller: WebController, monkeypatch: pytest.MonkeyPatch
-):
-    platform = Platform("cnb", "CNB")
-    post = Post(
-        platform,
-        title="Secret issue",
-        contents=[TextContent("Secret body")],
-        is_private=True,
-        repo_visibility="secret",
-    )
-    monkeypatch.setattr(controller.service, "parse_url", AsyncMock(return_value=post))
-    monkeypatch.setattr(controller.service, "enabled_platforms", lambda: [platform])
-
-    with bind_request({"text": "https://cnb.cool/SOMCP/TEST2/-/issues/1"}):
-        response = await controller.parse()
-    key = json.loads(bytes(response.body))["id"]
-    job = controller.jobs[key]
-    await job.task
-    assert job.status == "failed"
-    assert job.error == "secretRepositoryForbidden"
-    assert job.result is None
-
-    with bind_request(query=f"id={key}"):
-        response = await controller.result()
-    data = json.loads(bytes(response.body))
-    assert data["status"] == "failed"
-    assert data["error"] == "secretRepositoryForbidden"
-    assert data["result"] is None
-
-
-@pytest.mark.asyncio
-async def test_private_repository_confirmation_cancel_removes_job(
-    controller: WebController, monkeypatch: pytest.MonkeyPatch
-):
-    platform = Platform("cnb", "CNB")
-    post = Post(
-        platform,
-        title="Private issue",
-        contents=[TextContent("Secret body")],
-        is_private=True,
-    )
-    monkeypatch.setattr(controller.service, "parse_url", AsyncMock(return_value=post))
-    monkeypatch.setattr(controller.service, "enabled_platforms", lambda: [platform])
-
-    with bind_request({"text": "https://cnb.cool/SOMCP/TEST/-/issues/1"}):
-        response = await controller.parse()
-    key = json.loads(bytes(response.body))["id"]
-    job = controller.jobs[key]
-    await job.task
-    assert job.status == "confirm"
-
-    with bind_request({"id": key, "confirm": False}):
-        response = await controller.parse_confirm()
-    assert response.status_code == 200
-    assert json.loads(bytes(response.body))["status"] == "cancelled"
-    assert key not in controller.jobs
-
-    with bind_request({"id": key, "confirm": True}):
-        response = await controller.parse_confirm()
-    assert response.status_code == 404
 
 
 @pytest.mark.asyncio

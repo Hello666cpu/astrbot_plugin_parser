@@ -94,8 +94,6 @@ async def test_cnb_search_maps_public_results_and_omits_cookies(
     assert repo.author.avatar is None
     assert repo.favorite_count == 2
     assert repo.contents is None
-    assert repo.repo_visibility == "public"
-    assert repo.is_private is False
     assert issue.source_id == "team/repo#issue:42"
     assert issue.title == "修复 搜索 & 过滤"
     assert issue.summary == "找出 BUG & 边界问题"
@@ -108,13 +106,10 @@ async def test_cnb_search_maps_public_results_and_omits_cookies(
     assert issue.updated_at == 1767258000
     assert issue.comment_count == 3
     assert issue.contents is None
-    assert issue.repo_visibility == "public"
-    assert issue.is_private is False
     assert pull.source_id == "v5.0/npc#pull:86"
     assert pull.title == "Fix search"
     assert pull.summary == "PR body"
     assert pull.comment_count == 2
-    assert pull.repo_visibility == "public"
 
     assert [call.args[0] for call in http.get.call_args_list] == [
         SEARCH_URL,
@@ -191,10 +186,6 @@ async def test_cnb_search_filters_non_public_and_malformed_rows(
         "bugcool/TLOC26/Rustlings",
         "team/repo#issue:42",
     ]
-    assert posts[0].is_private is False
-    assert posts[0].repo_visibility == "public"
-    assert posts[1].is_private is False
-    assert posts[1].repo_visibility == "public"
     for call in http.get.call_args_list:
         assert call.kwargs["params"]["page"] == 1
         assert call.kwargs["params"]["page_size"] == 4

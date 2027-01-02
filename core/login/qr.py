@@ -19,7 +19,6 @@ from .base import (
     LoginPollState,
     PlatformBrowserCookieRequired,
     PlatformLoginError,
-    PlatformTransientLoginError,
     PlatformVerificationRequired,
     QRLoginProvider,
 )
@@ -27,9 +26,6 @@ from .base import (
 
 class QRLogin:
     """Bridge a platform provider to the existing login service."""
-
-    RETRY_INITIAL_DELAY = 1.0
-    RETRY_MAX_DELAY = 8.0
 
     def __init__(
         self, config: PluginConfig, provider_type: type[QRLoginProvider]
@@ -87,7 +83,6 @@ class QRLogin:
 
                     loop = asyncio.get_running_loop()
                     deadline = loop.time() + challenge.expires_in_seconds
-                    retry_delay = self.RETRY_INITIAL_DELAY
                     with Image.open(
                         BytesIO(challenge.image_bytes),
                         formats=("PNG", "JPEG", "WEBP"),
@@ -128,17 +123,6 @@ class QRLogin:
                                 return
                             restart = True
                             break
-                        except PlatformTransientLoginError:
-                            remaining = deadline - loop.time()
-                            if remaining <= 0:
-                                yield LoginEvent(LoginStatus.EXPIRED)
-                                return
-                            await asyncio.sleep(min(retry_delay, remaining))
-                            retry_delay = min(
-                                retry_delay * 2, self.RETRY_MAX_DELAY
-                            )
-                            continue
-                        retry_delay = self.RETRY_INITIAL_DELAY
                         if poll.state is LoginPollState.SUCCESS:
                             if poll.cookie_header:
                                 yield LoginCredential(poll.cookie_header)
@@ -162,11 +146,6 @@ class QRLogin:
             yield LoginEvent(LoginStatus.VERIFICATION_REQUIRED)
         except PlatformBrowserCookieRequired:
             yield LoginEvent(LoginStatus.BROWSER_COOKIE_REQUIRED)
-        except PlatformLoginError as exc:
-            logger.warning(
-                "%s QR login failed (%s)", self._provider_type.name, type(exc).__name__
-            )
-            yield LoginEvent(LoginStatus.FAILED, message=str(exc))
         except TimeoutError:
             yield LoginEvent(LoginStatus.TIMEOUT)
         except (

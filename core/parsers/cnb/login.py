@@ -14,7 +14,6 @@ from ...login.base import (
     LoginPollResult,
     LoginPollState,
     PlatformLoginError,
-    PlatformTransientLoginError,
     PlatformUser,
     QRLoginChallenge,
     QRLoginProvider,
@@ -26,6 +25,10 @@ from ...utils.cookie import is_safe_cookie_value, parse_cookie_text
 
 class CNBCredentialsRejected(PlatformLoginError):
     """Indicate that CNB explicitly rejected the supplied credentials."""
+
+
+class _CNBLoginUnavailable(PlatformLoginError):
+    """Indicate that CNB login cannot be reached temporarily."""
 
 
 class CNBLoginProvider(QRLoginProvider):
@@ -82,7 +85,10 @@ class CNBLoginProvider(QRLoginProvider):
             PlatformLoginError: CNB did not issue a usable QR challenge.
         """
         self._client.cookies.clear()
-        status, payload = await self._get_json(self.STATE_URL)
+        try:
+            status, payload = await self._get_json(self.STATE_URL)
+        except _CNBLoginUnavailable as exc:
+            raise PlatformLoginError(str(exc)) from exc
         if status != 200 or payload is None:
             raise PlatformLoginError("CNB 登录二维码获取失败。")
         state = payload.get("state")
@@ -134,9 +140,13 @@ class CNBLoginProvider(QRLoginProvider):
             raise PlatformLoginError("CNB 登录会话无效。")
 
         url = f"{self.STATE_URL}/{state}"
-        status, payload = await self._get_json(url, params={"uuid": uuid})
+        try:
+            status, payload = await self._get_json(url, params={"uuid": uuid})
+        except _CNBLoginUnavailable:
+            return LoginPollResult(LoginPollState.WAITING)
         if status >= 500:
-            raise PlatformTransientLoginError("CNB 登录服务暂时不可用。")
+            # Poll again until the QR challenge deadline instead of ending login.
+            return LoginPollResult(LoginPollState.WAITING)
         if payload is not None:
             code, message = self._error_fields(payload)
             if status == 400 and (
@@ -238,7 +248,7 @@ class CNBLoginProvider(QRLoginProvider):
         except PlatformLoginError:
             raise
         except httpx.HTTPError as exc:
-            raise PlatformTransientLoginError(
+            raise _CNBLoginUnavailable(
                 "CNB 登录服务请求失败，请稍后重试。"
             ) from exc
         try:
