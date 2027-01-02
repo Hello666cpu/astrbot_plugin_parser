@@ -163,6 +163,7 @@ class ParserConfig(ConfigNodeContainer):
     cnblogs: ParserItem
     toutiao: ParserItem
     douban: ParserItem
+    cnb: ParserItem
     csdn: ParserItem
     gitee: ParserItem
     gitlab: ParserItem

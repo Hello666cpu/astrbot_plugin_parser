@@ -634,3 +634,14 @@ live = true
 [telegram.preview]
 desc = "带 single 参数的网页预览链接。"
 url = "https://t.me/s/telegram/457?single"
+
+[cnb.issue]
+desc = "CNB 公开 Issue，包含正文图片与评论。"
+url = "https://cnb.cool/cnb/feedback/-/issues/1"
+media = "img"
+live = true
+
+[cnb.pull_request]
+desc = "CNB 公开 Pull Request，包含评论、审查与行内评论。"
+url = "https://cnb.cool/v5.0/npc/-/pulls/86"
+live = true
