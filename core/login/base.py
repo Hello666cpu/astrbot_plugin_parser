@@ -31,6 +31,7 @@ class LoginPollState(StrEnum):
     WAITING = "waiting"
     SCANNED = "scanned"
     SUCCESS = "success"
+    REFUSED = "refused"
     EXPIRED = "expired"
 
 

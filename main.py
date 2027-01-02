@@ -333,21 +333,34 @@ class ParserPlugin(Star):
         status_messages = {
             LoginStatus.SCANNED: "二维码已扫描，请确认登录",
             LoginStatus.SUCCESS: "登录成功",
+            LoginStatus.REFUSED: "已拒绝扫码登录，请重新生成",
             LoginStatus.EXPIRED: "二维码过期，请重新生成",
             LoginStatus.TIMEOUT: "二维码登录超时，请重新生成",
             LoginStatus.FAILED: "登录失败，请重新发起登录",
             LoginStatus.CREDENTIALS_REJECTED: "已确认扫码，但平台未接受这次登录的凭证",
-            LoginStatus.VERIFICATION_REQUIRED: "请在插件弹窗中完成平台安全验证后重新登录",
+            LoginStatus.VERIFICATION_REQUIRED: (
+                "请在插件弹窗中重新发起登录并完成平台安全验证"
+            ),
             LoginStatus.BROWSER_COOKIE_REQUIRED: "平台要求官网浏览器签发的标识。请在插件设置中补充 Cookie 后重试",
             LoginStatus.SAVE_FAILED: "平台已确认登录，但保存凭据失败",
             LoginStatus.BUSY: "此平台已有登录流程",
         }
+        result_message = None
         async with aclosing(self.service.login(matches[0].name)) as updates:
             async for update in updates:
                 if update.status == LoginStatus.QR_READY and update.qr_code is not None:
                     yield event.chain_result([Image.fromBytes(update.qr_code)])
+                elif update.status == LoginStatus.VERIFICATION_REQUIRED:
+                    verification = getattr(update, "verification", None)
+                    cancel = getattr(verification, "cancel", None)
+                    if callable(cancel):
+                        cancel()
+                    result_message = status_messages[LoginStatus.VERIFICATION_REQUIRED]
+                    break
                 elif message := status_messages.get(update.status):
                     yield event.plain_result(message)
+        if result_message is not None:
+            yield event.plain_result(result_message)
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_message(self, event: AstrMessageEvent) -> None:

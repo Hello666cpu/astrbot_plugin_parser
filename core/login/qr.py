@@ -7,9 +7,8 @@ from io import BytesIO
 
 import httpx
 import qrcode
-from PIL import Image
-
 from astrbot.api import logger
+from PIL import Image
 
 from ..config import PluginConfig
 from ..models import LoginEvent, LoginStatus
@@ -86,15 +85,10 @@ class QRLogin:
 
                     loop = asyncio.get_running_loop()
                     deadline = loop.time() + challenge.expires_in_seconds
-                    with Image.open(
-                        BytesIO(challenge.image_bytes),
-                        formats=("PNG", "JPEG", "WEBP"),
-                    ) as image:
-                        if max(image.size) > 2048:
-                            raise PlatformLoginError("Oversized QR image")
-                        output = BytesIO()
-                        image.save(output, format="PNG")
-                    yield LoginEvent(LoginStatus.QR_READY, qr_code=output.getvalue())
+                    yield LoginEvent(
+                        LoginStatus.QR_READY,
+                        qr_code=self._normalize_qr_image(challenge.image_bytes),
+                    )
                     scanned = False
                     restart = False
                     while (remaining := deadline - loop.time()) > 0:
@@ -126,7 +120,7 @@ class QRLogin:
                                 return
                             restart = True
                             break
-                        if poll.extend_seconds > 0:
+                        if poll.verification is None and poll.extend_seconds > 0:
                             deadline = max(
                                 deadline,
                                 loop.time() + poll.extend_seconds,
@@ -134,7 +128,7 @@ class QRLogin:
                         if poll.qr_code is not None:
                             yield LoginEvent(
                                 LoginStatus.QR_READY,
-                                qr_code=poll.qr_code,
+                                qr_code=self._normalize_qr_image(poll.qr_code),
                                 message=poll.message,
                             )
                             scanned = False
@@ -161,12 +155,20 @@ class QRLogin:
                             except PlatformLoginError as error:
                                 yield LoginEvent(LoginStatus.FAILED, message=str(error))
                                 return
+                            if poll.extend_seconds > 0:
+                                deadline = max(
+                                    deadline,
+                                    loop.time() + poll.extend_seconds,
+                                )
                             continue
                         if poll.state is LoginPollState.SUCCESS:
                             if poll.cookie_header:
                                 yield LoginCredential(poll.cookie_header)
                             else:
                                 yield LoginEvent(LoginStatus.CREDENTIALS_REJECTED)
+                            return
+                        if poll.state is LoginPollState.REFUSED:
+                            yield LoginEvent(LoginStatus.REFUSED)
                             return
                         if poll.state is LoginPollState.EXPIRED:
                             yield LoginEvent(LoginStatus.EXPIRED)
@@ -198,6 +200,18 @@ class QRLogin:
                 "%s QR login failed (%s)", self._provider_type.name, type(exc).__name__
             )
             yield LoginEvent(LoginStatus.FAILED)
+
+    @staticmethod
+    def _normalize_qr_image(image_bytes: bytes) -> bytes:
+        with Image.open(
+            BytesIO(image_bytes),
+            formats=("PNG", "JPEG", "WEBP"),
+        ) as image:
+            if max(image.size) > 2048:
+                raise PlatformLoginError("Oversized QR image")
+            output = BytesIO()
+            image.save(output, format="PNG")
+            return output.getvalue()
 
     async def check(self, raw: str) -> bool | None:
         """Check configured credentials with the platform's account endpoint.

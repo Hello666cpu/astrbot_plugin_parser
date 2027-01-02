@@ -10,7 +10,7 @@ import secrets
 import string
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from io import BytesIO
 from urllib.parse import quote, urlencode, urljoin
 
@@ -227,8 +227,7 @@ class DouyinLoginProvider(QRLoginProvider):
             if expire_time > 10**12:
                 expire_time //= 1000
             remaining = expire_time - int(time.time())
-            if 0 < remaining <= self.QR_EXPIRES_IN_SECONDS:
-                expires_in = remaining
+            expires_in = max(0, remaining)
         return QRLoginChallenge(
             session_key=session_key,
             image_bytes=qr_image,
@@ -284,7 +283,10 @@ class DouyinLoginProvider(QRLoginProvider):
             return LoginPollResult(LoginPollState.WAITING)
         if status in {"2", "scanned"}:
             return LoginPollResult(LoginPollState.SCANNED)
-        if status in {"4", "5", "expired", "refused"}:
+        if status in {"5", "refused"}:
+            self._reset_mfa()
+            return LoginPollResult(LoginPollState.REFUSED)
+        if status in {"4", "expired"}:
             self._reset_mfa()
             return LoginPollResult(LoginPollState.EXPIRED)
         if status in {"3", "confirmed"}:
@@ -681,11 +683,12 @@ class DouyinLoginProvider(QRLoginProvider):
         try:
             with BytesIO() as output:
                 qrcode.make(link).save(output, format="PNG")
-                return output.getvalue()
+                content = output.getvalue()
         except (OSError, ValueError) as exc:
             raise PlatformLoginError(
                 "抖音二次身份验证二维码生成失败，请稍后重试。"
             ) from exc
+        return self._validate_qr_image(content, "image/png")
 
     @staticmethod
     def _mfa_deep_link(
@@ -856,19 +859,24 @@ class DouyinLoginProvider(QRLoginProvider):
                 "passport_csrf_token",
                 "passport_csrf_token_default",
             }:
-                if cookie.value and self._is_safe_cookie_value(cookie.value):
+                domain = str(cookie.domain or "").lstrip(".").lower()
+                if (
+                    cookie.value
+                    and self._is_safe_cookie_value(cookie.value)
+                    and self._is_trusted_cookie_domain(domain)
+                ):
                     return cookie.value
         return ""
 
     @staticmethod
     def _noon_timestamp() -> str:
-        now = datetime.now().astimezone()
+        now = datetime.now(UTC)
         noon = datetime(
             now.year,
             now.month,
             now.day,
             12,
-            tzinfo=timezone.utc,
+            tzinfo=UTC,
         )
         return str(int(noon.timestamp()))
 
@@ -960,11 +968,11 @@ class DouyinLoginProvider(QRLoginProvider):
                         platform=self.display_name,
                     )
                     if response.status_code not in self._REDIRECT_STATUS_CODES:
+                        if self._is_html_response(response, content):
+                            self._raise_for_html_response(content)
                         response.raise_for_status()
                         if self._has_ttwid():
                             return
-                        if self._is_html_response(response, content):
-                            self._raise_for_html_response(content)
                         return
                     location = response.headers.get("Location", "")
             except PlatformLoginError:
@@ -987,23 +995,30 @@ class DouyinLoginProvider(QRLoginProvider):
         **kwargs,
     ) -> dict:
         try:
-            content, content_type = await self._read_limited_response(
+            content, content_type, status_code = await self._read_limited_response(
                 url,
                 method=method,
                 limit=self.MAX_RESPONSE_BYTES,
                 **kwargs,
             )
-            if self._is_html_content(content_type, content):
-                self._raise_for_html_response(content)
-            payload = json.loads(content)
         except PlatformLoginError:
             raise
-        except (httpx.HTTPError, ValueError) as exc:
+        except httpx.HTTPError as exc:
+            raise PlatformLoginError("抖音登录服务请求失败，请稍后重试。") from exc
+        if self._is_html_content(content_type, content):
+            self._raise_for_html_response(content)
+        try:
+            payload = json.loads(content)
+        except ValueError as exc:
             raise PlatformLoginError("抖音登录服务请求失败，请稍后重试。") from exc
         if not isinstance(payload, dict):
+            if not 200 <= status_code < 300:
+                raise PlatformLoginError("抖音登录服务请求失败，请稍后重试。")
             raise PlatformLoginError("抖音登录服务返回了无效响应。")
         if check_verification and self._requires_verification(payload):
             raise self._verification_error()
+        if not 200 <= status_code < 300:
+            raise PlatformLoginError("抖音登录服务请求失败，请稍后重试。")
         return payload
 
     async def _decode_qr_image(self, value: str) -> bytes:
@@ -1033,10 +1048,12 @@ class DouyinLoginProvider(QRLoginProvider):
 
     async def _download_qr_image(self, url: str) -> bytes:
         try:
-            content, content_type = await self._read_limited_response(
+            content, content_type, status_code = await self._read_limited_response(
                 url,
                 limit=self.MAX_QR_IMAGE_BYTES,
             )
+            if not 200 <= status_code < 300:
+                raise PlatformLoginError("抖音登录二维码获取失败，请稍后重试。")
         except PlatformLoginError:
             raise
         except httpx.HTTPError as exc:
@@ -1076,7 +1093,7 @@ class DouyinLoginProvider(QRLoginProvider):
         method: str = "GET",
         limit: int,
         **kwargs,
-    ) -> tuple[bytes, str]:
+    ) -> tuple[bytes, str, int]:
         async with self._client.stream(
             method,
             url,
@@ -1085,13 +1102,16 @@ class DouyinLoginProvider(QRLoginProvider):
         ) as response:
             if response.is_redirect:
                 raise PlatformLoginError("抖音登录服务返回了不安全的重定向。")
-            response.raise_for_status()
             content = await read_login_response_body(
                 response,
                 limit=limit,
                 platform=self.display_name,
             )
-            return content, response.headers.get("Content-Type", "").lower()
+            return (
+                content,
+                response.headers.get("Content-Type", "").lower(),
+                response.status_code,
+            )
 
     async def _complete_login_redirects(self, redirect_url: str) -> None:
         current_url = redirect_url

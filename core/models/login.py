@@ -11,6 +11,7 @@ class LoginStatus(StrEnum):
     QR_READY = "qr_ready"
     SCANNED = "scanned"
     SUCCESS = "success"
+    REFUSED = "refused"
     EXPIRED = "expired"
     TIMEOUT = "timeout"
     FAILED = "failed"
