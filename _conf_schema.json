@@ -1214,27 +1214,6 @@
                     }
                 }
             },
-            "cnb": {
-                "name": "CNB",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
-                    },
-                    "cookies": {
-                        "description": "Cookies",
-                        "hint": "手填 Cookie 请求头内容，或扫码后自动保存。支持微信扫码登录。",
-                        "type": "text",
-                        "default": ""
-                    }
-                }
-            },
             "csdn": {
                 "name": "CSDN",
                 "items": {
@@ -1381,6 +1360,27 @@
                         "description": "使用代理",
                         "type": "bool",
                         "default": false
+                    }
+                }
+            },
+            "cnb": {
+                "name": "CNB",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "手填 Cookie 请求头内容，或扫码后自动保存。支持微信扫码登录。",
+                        "type": "text",
+                        "default": ""
                     }
                 }
             },
@@ -1747,12 +1747,6 @@
                 "use_proxy": false
             },
             {
-                "__template_key": "cnb",
-                "enable": false,
-                "use_proxy": false,
-                "cookies": ""
-            },
-            {
                 "__template_key": "csdn",
                 "enable": false,
                 "use_proxy": false,
@@ -1792,6 +1786,12 @@
                 "__template_key": "gitlab",
                 "enable": false,
                 "use_proxy": false
+            },
+            {
+                "__template_key": "cnb",
+                "enable": false,
+                "use_proxy": false,
+                "cookies": ""
             },
             {
                 "__template_key": "tiktok",
