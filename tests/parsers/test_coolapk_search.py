@@ -300,6 +300,8 @@ async def test_coolapk_search_maps_network_and_token_errors(
 
 
 def test_coolapk_token_format_retry_and_exhaustion(monkeypatch):
+    import bcrypt
+
     device_id = "test-device"
     token = coolapk_module._make_token(device_id, timestamp=1798855507)
     assert token.startswith("v3")
@@ -315,7 +317,7 @@ def test_coolapk_token_format_retry_and_exhaustion(monkeypatch):
             raise ValueError("Invalid salt")
         return b"$2b$10$" + b"a" * 53
 
-    monkeypatch.setattr(coolapk_module.bcrypt, "hashpw", flaky_hashpw)
+    monkeypatch.setattr(bcrypt, "hashpw", flaky_hashpw)
     token = coolapk_module._make_token(device_id, timestamp=1798855507)
     assert len(calls) == 2
     assert base64.b64decode(token[2:] + "=" * (-len(token[2:]) % 4)).startswith(
@@ -327,7 +329,7 @@ def test_coolapk_token_format_retry_and_exhaustion(monkeypatch):
         raise ValueError("Invalid salt")
 
     calls.clear()
-    monkeypatch.setattr(coolapk_module.bcrypt, "hashpw", always_invalid)
+    monkeypatch.setattr(bcrypt, "hashpw", always_invalid)
     with pytest.raises(ValueError, match="token generation failed"):
         coolapk_module._make_token(device_id, timestamp=1798855507)
     assert len(calls) == 30

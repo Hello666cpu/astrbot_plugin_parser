@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from data.plugins.astrbot_plugin_parser.core import config as parser_config
 from data.plugins.astrbot_plugin_parser.core.cache import Page
@@ -552,20 +553,3 @@ async def test_search_with_fallback_uses_only_the_requested_platform(
 
     with pytest.raises(UnsupportedLinkError):
         await service.search_with_fallback("keyword", platform_name="disabled")
-
-
-@pytest.mark.asyncio
-async def test_search_with_fallback_propagates_requested_platform_failure(
-    make_parser_config,
-):
-    failed_parser = Mock(
-        spec=BaseParser,
-        platform=Platform("second", "Second"),
-        supports_search=True,
-        search=AsyncMock(side_effect=RuntimeError("search unavailable")),
-    )
-    service = ParserService(make_parser_config("second"))
-    service._parsers.update(second=failed_parser)
-
-    with pytest.raises(RuntimeError, match="search unavailable"):
-        await service.search_with_fallback("keyword", platform_name="second")

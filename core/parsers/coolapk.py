@@ -11,7 +11,6 @@ from time import time
 from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlsplit
 
-import bcrypt
 from aiohttp import ClientError
 from astrbot.api import logger
 from bs4 import BeautifulSoup
@@ -109,6 +108,8 @@ def _load_device_id(data_dir: Path) -> str:
 
 def _make_token(device_id: str, timestamp: int | None = None) -> str:
     """Build a Coolapk v3 app token using the extracted APK table."""
+    import bcrypt
+
     initial = int(time()) if timestamp is None else timestamp
     for offset in range(30):
         current = initial + offset
@@ -179,7 +180,7 @@ class CoolapkParser(BaseParser):
         page = max(page, 1)
         try:
             token = await to_thread(_make_token, self._device_id)
-        except ValueError as exc:
+        except (ImportError, ValueError) as exc:
             raise ContentUnavailableError("酷安搜索暂不可用") from exc
         headers = {
             **_SEARCH_HEADERS,

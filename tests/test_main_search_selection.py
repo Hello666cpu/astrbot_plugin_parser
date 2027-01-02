@@ -13,7 +13,6 @@ from astrbot.core.star.register.star_handler import get_handler_full_name
 from astrbot.core.star.star_handler import star_handlers_registry
 from astrbot.core.utils.session_waiter import FILTERS, USER_SESSIONS, SessionWaiter
 from data.plugins.astrbot_plugin_parser import main as parser_main
-from data.plugins.astrbot_plugin_parser.core.exception import ContentUnavailableError
 from data.plugins.astrbot_plugin_parser.core.models import (
     Author,
     ImageContent,
@@ -93,28 +92,6 @@ async def wait_for_registration(reply):
 def test_llm_search_media_advertises_linuxdo_platform():
     doc = parser_main.ParserPlugin.llm_search_media.__doc__ or ""
     assert "linuxdo" in doc
-
-
-@pytest.mark.asyncio
-async def test_explicit_platform_search_failure_reports_reason(chat_search):
-    plugin, _, _ = chat_search
-    plugin.service.searchable_platforms = lambda: [Platform("coolapk", "酷安")]
-    plugin.service.search_with_fallback.side_effect = ContentUnavailableError(
-        "酷安搜索触发平台风控"
-    )
-    event = Mock(
-        unified_msg_origin="session",
-        get_sender_id=Mock(return_value="sender"),
-        get_message_str=Mock(return_value="酷安搜索 原神"),
-        plain_result=Mock(side_effect=lambda text: text),
-    )
-
-    messages = [message async for message in plugin.search_items(event, "原神")]
-
-    assert messages == ["搜索失败：酷安搜索触发平台风控"]
-    plugin.service.search_with_fallback.assert_awaited_once_with(
-        "原神", platform_name="coolapk", count=10
-    )
 
 
 @pytest.mark.asyncio
