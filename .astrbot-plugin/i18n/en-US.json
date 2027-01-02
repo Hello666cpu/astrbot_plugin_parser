@@ -131,6 +131,7 @@
         "scanned_wechat": "Scanned. Confirm in WeChat.",
         "scanned_app": "Scanned. Confirm in the CSDN app.",
         "success": "Signed in.",
+        "refused": "Login declined.",
         "expired": "The QR code expired.",
         "timeout": "Sign-in timed out.",
         "failed": "Sign-in failed.",

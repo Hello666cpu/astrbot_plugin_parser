@@ -129,6 +129,7 @@
         "scanned_wechat": "已扫码，请在微信中确认",
         "scanned_app": "已扫码，请在 CSDN App 中确认",
         "success": "登录成功",
+        "refused": "已拒绝扫码登录",
         "expired": "二维码已过期",
         "timeout": "登录超时",
         "failed": "登录失败",

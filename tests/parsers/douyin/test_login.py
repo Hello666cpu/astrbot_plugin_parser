@@ -4,17 +4,21 @@ import asyncio
 import base64
 import hashlib
 import hmac
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from urllib.parse import parse_qsl
 
 import httpx
 import pytest
-
 from data.plugins.astrbot_plugin_parser.core.login.base import (
     LoginPollState,
     PlatformLoginError,
     PlatformVerificationRequired,
 )
 from data.plugins.astrbot_plugin_parser.core.parsers.douyin import DouyinParser
+from data.plugins.astrbot_plugin_parser.core.parsers.douyin import (
+    login as douyin_login,
+)
 from data.plugins.astrbot_plugin_parser.core.parsers.douyin.login import (
     DouyinLoginProvider,
 )
@@ -788,3 +792,249 @@ async def test_douyin_qr_login_rejects_mfa_without_supported_verification(
             PlatformLoginError, match="未提供短信验证码或刷脸验证方式"
         ):
             await provider.poll_qr_status("one-time-token")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("expire_offset", "unit", "expected"),
+    [
+        (500, 1, 180),
+        (-1, 1, 0),
+        (None, 1, 180),
+        (240, 1000, 180),
+        (10**30, 1, 180),
+    ],
+)
+async def test_douyin_qr_login_honours_expire_time(
+    make_parser_config, monkeypatch, expire_offset, unit, expected
+):
+    now = 1_700_000_000
+    monkeypatch.setattr(
+        douyin_login,
+        "time",
+        SimpleNamespace(time=lambda: now, monotonic=lambda: 0.0),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        data = {
+            "qrcode": base64.b64encode(PNG_BYTES).decode(),
+            "token": "one-time-token",
+        }
+        if expire_offset is not None:
+            data["expire_time"] = (now + expire_offset) * unit
+        return httpx.Response(200, request=request, json={"data": data})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = DouyinLoginProvider(
+            make_parser_config("douyin", cookies="ttwid=configured-device"),
+            client=client,
+        )
+        challenge = await provider.create_qr_challenge()
+
+    assert challenge.expires_in_seconds == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ("refused", LoginPollState.REFUSED),
+        ("5", LoginPollState.REFUSED),
+        ("expired", LoginPollState.EXPIRED),
+        ("4", LoginPollState.EXPIRED),
+    ],
+)
+async def test_douyin_qr_login_maps_poll_terminal_states(
+    make_parser_config, status, expected
+):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            request=request,
+            json={"data": {"status": status}},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = DouyinLoginProvider(
+            make_parser_config("douyin", cookies="ttwid=configured-device"),
+            client=client,
+        )
+        result = await provider.poll_qr_status("one-time-token")
+
+    assert result.state == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_code", "content_type", "body"),
+    [
+        (
+            403,
+            "application/json",
+            b'{"data":{"error_code":4031,"captcha":""},"message":"risk"}',
+        ),
+        (
+            412,
+            "text/html",
+            "<html><body>请完成安全验证</body></html>".encode(),
+        ),
+    ],
+)
+async def test_douyin_qr_login_maps_non_2xx_verification_response(
+    make_parser_config, status_code, content_type, body
+):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status_code,
+            request=request,
+            headers={"Content-Type": content_type},
+            content=body,
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = DouyinLoginProvider(
+            make_parser_config("douyin", cookies="ttwid=configured-device"),
+            client=client,
+        )
+        with pytest.raises(PlatformVerificationRequired):
+            await provider.create_qr_challenge()
+
+
+@pytest.mark.asyncio
+async def test_douyin_qr_login_maps_other_non_2xx_error(make_parser_config):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            500,
+            request=request,
+            json={"data": {"error_code": 0}},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = DouyinLoginProvider(
+            make_parser_config("douyin", cookies="ttwid=configured-device"),
+            client=client,
+        )
+        with pytest.raises(PlatformLoginError, match="请求失败"):
+            await provider.create_qr_challenge()
+
+
+def test_douyin_noon_timestamp_uses_utc_date(monkeypatch):
+    real_datetime = datetime
+    calls = []
+
+    class FakeDateTime(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            calls.append(tz)
+            if tz is None:
+                return real_datetime(2026, 1, 2, 0, 30, tzinfo=UTC)
+            return real_datetime(2026, 1, 1, 16, 30, tzinfo=UTC)
+
+    monkeypatch.setattr(douyin_login, "datetime", FakeDateTime)
+    assert DouyinLoginProvider._noon_timestamp() == str(
+        int(real_datetime(2026, 1, 1, 12, tzinfo=UTC).timestamp())
+    )
+    assert calls == [UTC]
+
+
+@pytest.mark.asyncio
+async def test_douyin_mfa_qr_uses_qr_validation(make_parser_config, monkeypatch):
+    async with httpx.AsyncClient() as client:
+        provider = DouyinLoginProvider(
+            make_parser_config("douyin", cookies="ttwid=configured-device"),
+            client=client,
+        )
+        validated = []
+        original = provider._validate_qr_image
+
+        def validate(content, content_type=""):
+            validated.append((content, content_type))
+            return original(content, content_type)
+
+        monkeypatch.setattr(provider, "_validate_qr_image", validate)
+        qr = provider._render_mfa_qr(
+            {
+                "scene": "mfa",
+                "cert_app_id": "6383",
+                "flow": "auth_multi_panel",
+                "auth_ticket": "ticket",
+            }
+        )
+
+    assert qr.startswith(b"\x89PNG\r\n\x1a\n")
+    assert validated == [(qr, "image/png")]
+
+
+@pytest.mark.asyncio
+async def test_douyin_csrf_token_ignores_untrusted_domains(make_parser_config):
+    async with httpx.AsyncClient() as client:
+        client.cookies.set(
+            "passport_csrf_token",
+            "foreign-token",
+            domain="example.com",
+            path="/",
+        )
+        provider = DouyinLoginProvider(
+            make_parser_config("douyin", cookies="ttwid=configured-device"),
+            client=client,
+        )
+        assert provider._passport_csrf_token() == ""
+        client.cookies.set(
+            "passport_csrf_token",
+            "trusted-token",
+            domain=".douyin.com",
+            path="/",
+        )
+        assert provider._passport_csrf_token() == "trusted-token"
+
+
+@pytest.mark.asyncio
+async def test_douyin_sms_verification_cancel_releases_wait(make_parser_config):
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == POLL_PATH:
+            return httpx.Response(
+                200,
+                request=request,
+                json={
+                    "data": {
+                        "status": "",
+                        "error_code": 2046,
+                        "encrypt_uid": "encrypted-user",
+                        "verify_ticket": "verify-ticket",
+                        "verify_ways": [
+                            {
+                                "verify_way": "mobile_sms_verify",
+                                "act_type": "22",
+                                "mobile": "135******10",
+                            }
+                        ],
+                    },
+                    "message": "error",
+                },
+            )
+        if path == "/passport/web/send_code/":
+            return httpx.Response(
+                200,
+                request=request,
+                json={"message": "success", "data": {}},
+            )
+        raise AssertionError(f"unexpected path: {path}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = DouyinLoginProvider(
+            make_parser_config("douyin", cookies="ttwid=configured-device"),
+            client=client,
+        )
+        first = await provider.poll_qr_status("one-time-token")
+        verification = first.verification
+        assert verification is not None
+        await verification.prepare()
+        waiting = asyncio.create_task(verification.wait())
+        await asyncio.sleep(0)
+        verification.cancel()
+        with pytest.raises(PlatformLoginError, match="已取消"):
+            await asyncio.wait_for(waiting, 1)
+        assert verification.available is False
+        assert verification.public_payload()["available"] is False
+        assert (await verification.submit("123456"))["success"] is False
