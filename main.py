@@ -18,6 +18,7 @@ from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
 from astrbot.core.star.filter.command import GreedyStr
 
 from .core.config import PluginConfig
+from .core.exception import ParseException
 from .core.interpret import InterpretError, InterpretService
 from .core.models import LoginStatus, Post
 from .core.parsers import QQChannelParser
@@ -181,11 +182,30 @@ class ParserPlugin(Star):
             if selection.replaced:
                 return
             count = self.cfg.collection.search_count
-            results = await self.service.search_with_fallback(
-                search_term,
-                platform_name=platform_name,
-                count=count,
-            )
+            try:
+                results = await self.service.search_with_fallback(
+                    search_term,
+                    platform_name=platform_name,
+                    count=count,
+                )
+            except ParseException as exc:
+                logger.warning(
+                    "Parser search failed for %s: %s",
+                    platform_name or "fallback",
+                    exc,
+                )
+                if not selection.replaced:
+                    yield event.plain_result(f"搜索失败：{exc}")
+                    await selection.recall()
+                return
+            except Exception:
+                logger.exception(
+                    "Parser search failed for %s", platform_name or "fallback"
+                )
+                if not selection.replaced:
+                    yield event.plain_result("搜索失败，请稍后再试")
+                    await selection.recall()
+                return
             if selection.replaced:
                 return
             results = results[:count]

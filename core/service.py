@@ -598,6 +598,8 @@ class ParserService:
 
         Raises:
             UnsupportedLinkError: The requested platform is disabled or cannot search.
+            Exception: The requested platform's search failed; only propagated when
+                ``platform_name`` selects that platform explicitly.
         """
         platforms = self.searchable_platforms()
         if platform_name:
@@ -613,6 +615,8 @@ class ParserService:
                     platform.name, keyword, page=page, count=count
                 )
             except Exception:
+                if platform_name:
+                    raise
                 continue
             if results:
                 return results

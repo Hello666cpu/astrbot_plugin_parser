@@ -1,7 +1,8 @@
 """Exercise Coolapk keyword search without contacting the live API."""
 
 import base64
-from unittest.mock import AsyncMock
+import threading
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiohttp import ClientError
@@ -38,9 +39,30 @@ def _row(post_id="75915649", **overrides):
 
 
 @pytest.fixture
-def fixed_token(monkeypatch):
-    monkeypatch.setattr(coolapk_module, "_make_token", lambda: "v3testtoken")
+def token_maker(monkeypatch):
+    maker = Mock(return_value="v3testtoken")
+    monkeypatch.setattr(coolapk_module, "_make_token", maker)
+    return maker
+
+
+@pytest.fixture
+def fixed_token(token_maker):
     return "v3testtoken"
+
+
+def test_coolapk_device_id_is_persisted_per_install(tmp_path):
+    first_dir = tmp_path / "first-install"
+    second_dir = tmp_path / "second-install"
+    first = coolapk_module._load_device_id(first_dir)
+    assert first == coolapk_module._load_device_id(first_dir)
+    second = coolapk_module._load_device_id(second_dir)
+    assert first != second
+    assert len(first) == len(second) == 138
+    assert "=" not in first and "=" not in second
+    for data_dir, expected in ((first_dir, first), (second_dir, second)):
+        assert (data_dir / coolapk_module._DEVICE_FILE).read_text(
+            encoding="ascii"
+        ) == expected
 
 
 @pytest.fixture
@@ -53,7 +75,7 @@ def media(downloader, tmp_path):
 
 @pytest.mark.asyncio
 async def test_coolapk_search_maps_request_and_candidate(
-    make_parser, http, response, media, fixed_token
+    make_parser, http, response, media, fixed_token, token_maker
 ):
     parser = make_parser(CoolapkParser)
     http.get.side_effect = [response({"data": [_row()]})]
@@ -92,6 +114,8 @@ async def test_coolapk_search_maps_request_and_candidate(
     assert call.kwargs["allow_redirects"] is False
     headers = call.kwargs["headers"]
     assert headers["X-App-Token"] == fixed_token
+    assert headers["X-App-Device"] == parser._device_id
+    token_maker.assert_called_once_with(parser._device_id)
     assert headers["X-App-Id"] == "com.coolapk.market"
     assert headers["X-App-Version"] == "16.7.5"
     assert headers["X-App-Code"] == "2612081"
@@ -175,13 +199,33 @@ async def test_coolapk_search_normalizes_fallbacks_and_skips_invalid_rows(
 
 @pytest.mark.asyncio
 async def test_coolapk_search_returns_empty_without_a_request(
-    make_parser, http, fixed_token
+    make_parser, http, fixed_token, token_maker
 ):
     parser = make_parser(CoolapkParser)
 
     assert await parser.search("   ") == []
     assert await parser.search("原神", count=0) == []
     http.get.assert_not_called()
+    token_maker.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_coolapk_search_generates_token_off_event_loop(
+    make_parser, http, response, media, monkeypatch
+):
+    parser = make_parser(CoolapkParser)
+    loop_thread = threading.get_ident()
+    token_threads = []
+
+    def fake_token(device_id):
+        token_threads.append(threading.get_ident())
+        return "v3testtoken"
+
+    monkeypatch.setattr(coolapk_module, "_make_token", fake_token)
+    http.get.side_effect = [response({"data": []})]
+
+    assert await parser.search("原神") == []
+    assert token_threads and token_threads[0] != loop_thread
 
 
 @pytest.mark.asyncio
@@ -242,7 +286,7 @@ async def test_coolapk_search_maps_network_and_token_errors(
     parser = make_parser(CoolapkParser)
     http.get.side_effect = ClientError("network down")
 
-    def fail_token():
+    def fail_token(device_id):
         raise ValueError("no token")
 
     monkeypatch.setattr(coolapk_module, "_make_token", fail_token)
@@ -250,13 +294,14 @@ async def test_coolapk_search_maps_network_and_token_errors(
         await parser.search("原神")
     http.get.assert_not_called()
 
-    monkeypatch.setattr(coolapk_module, "_make_token", lambda: "v3testtoken")
+    monkeypatch.setattr(coolapk_module, "_make_token", lambda device_id: "v3testtoken")
     with pytest.raises(ContentUnavailableError, match="暂不可用"):
         await parser.search("原神")
 
 
 def test_coolapk_token_format_retry_and_exhaustion(monkeypatch):
-    token = coolapk_module._make_token(timestamp=1798855507)
+    device_id = "test-device"
+    token = coolapk_module._make_token(device_id, timestamp=1798855507)
     assert token.startswith("v3")
     assert len(token) == 82 and "=" not in token
     decoded = base64.b64decode(token[2:] + "=" * (-len(token[2:]) % 4))
@@ -271,7 +316,7 @@ def test_coolapk_token_format_retry_and_exhaustion(monkeypatch):
         return b"$2b$10$" + b"a" * 53
 
     monkeypatch.setattr(coolapk_module.bcrypt, "hashpw", flaky_hashpw)
-    token = coolapk_module._make_token(timestamp=1798855507)
+    token = coolapk_module._make_token(device_id, timestamp=1798855507)
     assert len(calls) == 2
     assert base64.b64decode(token[2:] + "=" * (-len(token[2:]) % 4)).startswith(
         b"$2y$10$"
@@ -284,5 +329,5 @@ def test_coolapk_token_format_retry_and_exhaustion(monkeypatch):
     calls.clear()
     monkeypatch.setattr(coolapk_module.bcrypt, "hashpw", always_invalid)
     with pytest.raises(ValueError, match="token generation failed"):
-        coolapk_module._make_token(timestamp=1798855507)
+        coolapk_module._make_token(device_id, timestamp=1798855507)
     assert len(calls) == 30

@@ -3,6 +3,9 @@
 import base64
 import hashlib
 import json
+import secrets
+from asyncio import to_thread
+from pathlib import Path
 from re import Match, fullmatch
 from time import time
 from typing import Any, ClassVar
@@ -50,10 +53,7 @@ _SEARCH_URL = "https://api.coolapk.com/v6/search"
 _PACKAGE = "com.coolapk.market"
 _APP_VERSION = "16.7.5"
 _APP_CODE = 2612081
-_DEVICE_ID = (
-    "AZmV2N4UzN0UmZ3kDOzEzYgsjMwAjL2IjMwUjMuE0MRFEI7MkMxITM4AjMyAyOp1GZlJFI7kWbvFWaYByO"
-    "gsDI7AyOzYGO3okVq1GWOlEez8WYLlkWKVWbllzX3pUTjFTcjx2aPVFR"
-)
+_DEVICE_FILE = "coolapk_device.txt"
 # shortcut: token table tied to Coolapk 16.7.5/2612081, re-extract from libauth.so when API rejects it.
 _AUTH_BLOB = (
     b"TTBUOFQsQ0ElLUMkWDEjQSEsUyEmLDNAUy1DPFYuIy0iMUM5IzBUJFctMykhMUQ1JS1DOSUxMzhQLVMwV00sIyhSMTQsWTFD"
@@ -79,7 +79,6 @@ _SEARCH_HEADERS = {
     "X-App-Mode": "universal",
     "X-App-Channel": "coolapk",
     "X-App-Id": _PACKAGE,
-    "X-App-Device": _DEVICE_ID,
     "X-App-Version": _APP_VERSION,
     "X-App-Code": str(_APP_CODE),
     "X-Api-Version": "16",
@@ -90,14 +89,32 @@ _SEARCH_HEADERS = {
 }
 
 
-def _make_token(timestamp: int | None = None) -> str:
+def _load_device_id(data_dir: Path) -> str:
+    """Load this installation's device id, persisting a random one on first use."""
+    path = data_dir / _DEVICE_FILE
+    try:
+        device_id = path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        device_id = ""
+    if device_id:
+        return device_id
+    device_id = base64.b64encode(secrets.token_bytes(103)).decode().rstrip("=")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(device_id, encoding="ascii")
+    except OSError:
+        logger.warning("无法持久化酷安设备标识，本次运行使用临时标识")
+    return device_id
+
+
+def _make_token(device_id: str, timestamp: int | None = None) -> str:
     """Build a Coolapk v3 app token using the extracted APK table."""
     initial = int(time()) if timestamp is None else timestamp
     for offset in range(30):
         current = initial + offset
         index = ((current + _APP_CODE) % 100) * 4 + 0x80
         segment = base64.b64decode(_AUTH_BLOB[index : index + 0x80])
-        digest = hashlib.md5(_DEVICE_ID.encode()).hexdigest().encode()
+        digest = hashlib.md5(device_id.encode()).hexdigest().encode()
         plain = (
             _PACKAGE.encode()
             + b"&"
@@ -133,6 +150,7 @@ class CoolapkParser(BaseParser):
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
+        self._device_id = _load_device_id(self.data_dir)
         self.downloader = AiohttpDownloader(
             config, proxy=self.proxy, trusted_hosts=(*_IMAGE_HOSTS, _STICKER_HOST)
         )
@@ -160,10 +178,14 @@ class CoolapkParser(BaseParser):
             return []
         page = max(page, 1)
         try:
-            token = _make_token()
+            token = await to_thread(_make_token, self._device_id)
         except ValueError as exc:
             raise ContentUnavailableError("酷安搜索暂不可用") from exc
-        headers = {**_SEARCH_HEADERS, "X-App-Token": token}
+        headers = {
+            **_SEARCH_HEADERS,
+            "X-App-Device": self._device_id,
+            "X-App-Token": token,
+        }
         params = {
             "type": "feed",
             "feedType": "all",
