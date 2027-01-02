@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from html import unescape
 from itertools import zip_longest
 from re import Match
@@ -869,7 +869,7 @@ class CNBParser(BaseParser):
         except (ValueError, OverflowError):
             return None
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
+            parsed = parsed.replace(tzinfo=UTC)
         try:
             return int(parsed.timestamp())
         except (OverflowError, OSError, ValueError):
