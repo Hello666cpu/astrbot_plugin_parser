@@ -181,8 +181,7 @@ astrbot_plugin_parser/
 
 在 `parsers_template.default` 数组中添加初始条目，将 `__template_key` 设为对应平台的模板键。AstrBot 首次创建插件配置或补齐缺失的解析器列表时会填入这组条目。已有列表会保留，包括手动清空的列表。可在 AstrBot 插件设置的「解析器」中添加或启用平台。 [配置 Schema](_conf_schema.json)
 
-- 每个条目都显式填写布尔值 `enable`。新增平台一律填 `"enable": false`，用户可按需启用。
-- 当前适配矩阵中的平台均已设置为默认启用。
+- 每个初始条目都显式填写布尔值 `enable`。适配矩阵中「视频」或「图文」需要登录态的平台填 `"enable": false`，其余平台填 `"enable": true`。模板的 `items.enable.default` 与初始条目的 `enable` 保持一致。
 - 调整启用名单时，在 PR 中说明平台的日常使用场景，以及新用户能否用公开链接直接解析，再同步更新 README 的配置说明。
 
 ### 5. 添加测试并更新说明

@@ -775,7 +775,7 @@
                     "enable": {
                         "description": "启用",
                         "type": "bool",
-                        "default": true
+                        "default": false
                     },
                     "use_proxy": {
                         "description": "使用代理",
@@ -887,7 +887,7 @@
                     "enable": {
                         "description": "启用",
                         "type": "bool",
-                        "default": true
+                        "default": false
                     },
                     "use_proxy": {
                         "description": "使用代理",
@@ -1005,7 +1005,7 @@
                     "enable": {
                         "description": "启用",
                         "type": "bool",
-                        "default": true
+                        "default": false
                     },
                     "use_proxy": {
                         "description": "使用代理",
@@ -1041,7 +1041,7 @@
                     "enable": {
                         "description": "启用",
                         "type": "bool",
-                        "default": true
+                        "default": false
                     },
                     "use_proxy": {
                         "description": "使用代理",
@@ -1062,7 +1062,7 @@
                     "enable": {
                         "description": "启用",
                         "type": "bool",
-                        "default": true
+                        "default": false
                     },
                     "use_proxy": {
                         "description": "使用代理",
@@ -1490,7 +1490,7 @@
                     "enable": {
                         "description": "启用",
                         "type": "bool",
-                        "default": true
+                        "default": false
                     },
                     "use_proxy": {
                         "description": "使用代理",
@@ -1619,7 +1619,7 @@
             },
             {
                 "__template_key": "shipinhao",
-                "enable": true,
+                "enable": false,
                 "use_proxy": false,
                 "cookies": ""
             },
@@ -1652,7 +1652,7 @@
             },
             {
                 "__template_key": "youtube",
-                "enable": true,
+                "enable": false,
                 "use_proxy": true,
                 "cookies": ""
             },
@@ -1686,7 +1686,7 @@
             },
             {
                 "__template_key": "instagram",
-                "enable": true,
+                "enable": false,
                 "use_proxy": true,
                 "cookies": ""
             },
@@ -1697,13 +1697,13 @@
             },
             {
                 "__template_key": "zhihu",
-                "enable": true,
+                "enable": false,
                 "use_proxy": false,
                 "cookies": ""
             },
             {
                 "__template_key": "tieba",
-                "enable": true,
+                "enable": false,
                 "use_proxy": false,
                 "cookies": ""
             },
@@ -1826,7 +1826,7 @@
             },
             {
                 "__template_key": "wallpaper",
-                "enable": true,
+                "enable": false,
                 "use_proxy": true,
                 "cookies": "",
                 "steam_api_key": "",

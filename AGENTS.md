@@ -13,7 +13,7 @@
 ## 平台接入
 
 - 在 `core/parsers/` 实现并注册解析器。在 `core/config.py` 和 `_conf_schema.json` 同步声明平台配置与初始条目，配置键、`__template_key` 和 `Platform.name` 保持一致。
-- 新增平台的初始配置使用 `enable: false`。新增配置字段时，同步更新 `ParserItem` 和对应的 schema 模板。
+- 根据适配矩阵设置初始启用状态。视频或图文解析需要登录态的平台默认关闭，其余平台默认启用。新增配置字段时，同步更新 `ParserItem` 和对应的 schema 模板。
 - 链接处理复用 `@handle`、`BaseParser` 和现有结果模型。搜索候选提供可被现有解析规则处理的 URL。
 - 新增或修改解析行为时，优先使用现有测试 fixtures，并为新增行为或回归风险补充离线测试。只有明确运行在线冒烟测试时，才访问真实平台。
 
