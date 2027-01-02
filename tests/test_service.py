@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from data.plugins.astrbot_plugin_parser.core import config as parser_config
 from data.plugins.astrbot_plugin_parser.core.cache import Page
