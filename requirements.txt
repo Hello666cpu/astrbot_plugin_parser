@@ -13,3 +13,4 @@ yt-dlp[default]>=2026.8.19
 gallery-dl>=1.31.2
 json5>=0.9,<1.0
 xhshow>=0.2.0,<0.3.0
+bcrypt>=4.0.0,<6.0.0

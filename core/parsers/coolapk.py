@@ -1,15 +1,20 @@
-"""Parse public Coolapk feed posts."""
+"""Parse public Coolapk feed posts and search feeds."""
 
+import base64
+import hashlib
 import json
+import secrets
+from asyncio import to_thread
+from pathlib import Path
 from re import Match, fullmatch
+from time import time
 from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlsplit
 
 from aiohttp import ClientError
+from astrbot.api import logger
 from bs4 import BeautifulSoup
 from bs4.element import Tag
-
-from astrbot.api import logger
 
 from ..config import PluginConfig
 from ..downloaders import AiohttpDownloader
@@ -43,6 +48,100 @@ _STICKER_HOST = "static.coolapk.com"
 _IMAGE_PROXY = "https://image.coolapk1s.com/proxy?"
 _IMAGE_HEADERS = {**MOBILE_PAGE_HEADERS, "Referer": f"{_ORIGIN}/"}
 _FEED_AUTHOR_VALUES = (True, 1, "1")
+_SEARCH_URL = "https://api.coolapk.com/v6/search"
+_PACKAGE = "com.coolapk.market"
+_APP_VERSION = "16.7.5"
+_APP_CODE = 2612081
+_DEVICE_FILE = "coolapk_device.txt"
+# shortcut: token table tied to Coolapk 16.7.5/2612081, re-extract from libauth.so when API rejects it.
+_AUTH_BLOB = (
+    b"TTBUOFQsQ0ElLUMkWDEjQSEsUyEmLDNAUy1DPFYuIy0iMUM5IzBUJFctMykhMUQ1JS1DOSUxMzhQLVMwV00sIyhSMTQsWTFD"
+    b"RFEwQ0RVMSQkUS0jKSMtJDhYLVQkUjEzKSQsM0BVLTQwUi00NSMsM2BXLVMlJC1DNFlNLCQ0WTEzLSQxQ0EhLEMlIjEzKFcw"
+    b"Mz0lLiNEVzEjPSYuNDkkLFMwVixTKFktQzhXLFMsWC4jLSYtU2BTTTA0LFEuMzhTLjMhIjFDMFMsI0BVLCQkUCwzJSIsIzBS"
+    b"MEM8UCxELSItI2BQLUQoUy0jLFMsIyUkMFQwVk0tRCxYMTMlJC40NSEwU0RQLFMhIi0kNSMwU2BQLjNgUywjOFEsNCxTLEMw"
+    b"WCxULSEtIyRTLDNBIy00JFZNMUMsUDBEJFgtNC0kLDQkWC1DMFMxRCkjLVM0VixTMFgxIy0mLVMxJS0zJFQxM2BQLSQ4WTBD"
+    b"MFMuI0UhTSwzPFgtRDBRMDNEUS0jOFYuJDklMSQ0UzAzNSMwRDkkMTMkVSxUMFQtRCxYMTNFIyxELFYsIzUhLiQ0V00xNCxV"
+    b"LCM0Vy4zJFUxNCxTLFQ4Vy4jYFYxJDUjLUMwUzFDPFIsM0ElLDMsVDA0OSMuNCkmLEQkVixEMSJNLTMoUiwzLFctU0RQLiQw"
+    b"VTFDJSUwUykjMUMhIy0zISUsI0EjMTMwUS1UNFcxRDElLUQtJS4kNFIsIzhZTTBTYFEwQyRYLSMlIS40LFgsVDRZLUQoWTBD"
+    b"QFYtRCxWLjNEVDBDMFktNDUlLFQ4VS1UJFgwMzRWLDQ4UU0wQy0mLUQ4WS1TMSMsUyUiMUNAUSxULFYuI0RULiMsWDFELFMx"
+    b"I2BQLVM0WS4kOFcwM0RXLVMoWC0jKFExLCM0VixTNFAtRDRWLUQlJC1TJFAwNCxgYA"
+)
+_SEARCH_USER_AGENT = (
+    "Dalvik/2.1.0 (Linux; U; Android 16; 23113RKC6C Build/AQ3A.250226.002) "
+    "(#Build; Redmi; 23113RKC6C; AQ3A.250226.002; HyperOS_3.0; 3.0.1.0) "
+    f"+CoolMarket/{_APP_VERSION}-{_APP_CODE}-universal"
+)
+_BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+_SEARCH_HEADERS = {
+    "X-Sdk-Int": "35",
+    "X-Sdk-Locale": "zh-CN",
+    "X-App-Mode": "universal",
+    "X-App-Channel": "coolapk",
+    "X-App-Id": _PACKAGE,
+    "X-App-Version": _APP_VERSION,
+    "X-App-Code": str(_APP_CODE),
+    "X-Api-Version": "16",
+    "X-App-Supported": str(_APP_CODE),
+    "X-Dark-Mode": "0",
+    "X-Requested-With": "XMLHttpRequest",
+    "User-Agent": _SEARCH_USER_AGENT,
+}
+
+
+def _load_device_id(data_dir: Path) -> str:
+    """Load this installation's device id, persisting a random one on first use."""
+    path = data_dir / _DEVICE_FILE
+    try:
+        device_id = path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        device_id = ""
+    if device_id:
+        return device_id
+    device_id = base64.b64encode(secrets.token_bytes(103)).decode().rstrip("=")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(device_id, encoding="ascii")
+    except OSError:
+        logger.warning("无法持久化酷安设备标识，本次运行使用临时标识")
+    return device_id
+
+
+def _make_token(device_id: str, timestamp: int | None = None) -> str:
+    """Build a Coolapk v3 app token using the extracted APK table."""
+    import bcrypt
+
+    initial = int(time()) if timestamp is None else timestamp
+    for offset in range(30):
+        current = initial + offset
+        index = ((current + _APP_CODE) % 100) * 4 + 0x80
+        segment = base64.b64decode(_AUTH_BLOB[index : index + 0x80])
+        digest = hashlib.md5(device_id.encode()).hexdigest().encode()
+        plain = (
+            _PACKAGE.encode()
+            + b"&"
+            + segment
+            + b"&"
+            + digest
+            + b"&"
+            + str(current).encode()
+            + b"&"
+            + str(_APP_CODE).encode()
+        )
+        password = hashlib.md5(base64.b64encode(plain)).hexdigest().encode()
+        salt = base64.b64encode(
+            f"{current:x}/{hashlib.md5(plain).hexdigest()}".encode()
+        ).decode()[:22]
+        alphabet = _BASE64_ALPHABET
+        shift = (alphabet.index(salt[-1]) - 5) % 64
+        setting = f"$2y$10${salt[:-1]}{alphabet[shift]}".encode()
+        try:
+            hashed = bcrypt.hashpw(password, setting)
+        except ValueError:
+            continue
+        if hashed.startswith(b"$2b$"):
+            hashed = b"$2y$" + hashed[4:]
+        return "v3" + base64.b64encode(hashed).decode().rstrip("=")
+    raise ValueError("Coolapk token generation failed")
 
 
 class CoolapkParser(BaseParser):
@@ -52,10 +151,159 @@ class CoolapkParser(BaseParser):
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
+        self._device_id = _load_device_id(self.data_dir)
         self.downloader = AiohttpDownloader(
             config, proxy=self.proxy, trusted_hosts=(*_IMAGE_HOSTS, _STICKER_HOST)
         )
         self._resources.push_async_callback(self.downloader.close)
+
+    async def search(
+        self, keyword: str, *, page: int = 1, count: int = 10
+    ) -> list[Post]:
+        """搜索酷安公开动态。
+
+        Args:
+            keyword: 搜索关键词。
+            page: 从 1 开始的页码；接口每页固定约 20 条。
+            count: 期望条数；固定页接口保留整页，不使用该值裁剪。
+
+        Returns:
+            按接口顺序去重后的动态候选，候选正文为 None。
+
+        Raises:
+            ContentUnavailableError: 搜索请求失败或令牌生成失败。
+            ParseException: 搜索响应无效。
+        """
+        keyword = keyword.strip()
+        if not keyword or count <= 0:
+            return []
+        page = max(page, 1)
+        try:
+            token = await to_thread(_make_token, self._device_id)
+        except (ImportError, ValueError) as exc:
+            raise ContentUnavailableError("酷安搜索暂不可用") from exc
+        headers = {
+            **_SEARCH_HEADERS,
+            "X-App-Device": self._device_id,
+            "X-App-Token": token,
+        }
+        params = {
+            "type": "feed",
+            "feedType": "all",
+            "sort": "default",
+            "searchValue": keyword,
+            "page": page,
+            "showAnonymous": -1,
+        }
+        try:
+            async with self.session.get(
+                _SEARCH_URL,
+                params=params,
+                headers=headers,
+                allow_redirects=False,
+            ) as response:
+                status = response.status
+                if status == 429:
+                    raise ContentUnavailableError("酷安搜索请求过于频繁，请稍后再试")
+                if status == 567:
+                    raise ContentUnavailableError("酷安搜索触发平台风控")
+                if status != 200:
+                    raise ContentUnavailableError(f"酷安搜索请求失败（HTTP {status}）")
+                body = await response.read()
+        except (ClientError, TimeoutError) as exc:
+            raise ContentUnavailableError("酷安搜索暂不可用") from exc
+        try:
+            payload = json.loads(body)
+        except (ValueError, RecursionError) as exc:
+            raise ParseException("酷安搜索返回了无效数据") from exc
+        if not isinstance(payload, dict) or not isinstance(
+            rows := payload.get("data"), list
+        ):
+            raise ParseException("酷安搜索返回了无效数据")
+
+        results: list[Post] = []
+        seen: set[str] = set()
+        for row in rows:
+            post = self._build_search_post(row)
+            if (
+                post is None
+                or (source_id := post.source_id) is None
+                or source_id in seen
+            ):
+                continue
+            seen.add(source_id)
+            results.append(post)
+        return results
+
+    def _build_search_post(self, row: object) -> Post | None:
+        """Normalize one Coolapk search feed without loading its detail page."""
+        if not isinstance(row, dict):
+            return None
+        entity_type = row.get("entityType")
+        if isinstance(entity_type, str) and entity_type and entity_type != "feed":
+            return None
+        raw_id = row.get("id")
+        if type(raw_id) is int:
+            post_id = str(raw_id)
+        elif isinstance(raw_id, str):
+            post_id = raw_id.strip()
+        else:
+            return None
+        if not fullmatch(r"[1-9][0-9]{0,19}", post_id):
+            return None
+
+        lines: list[str] = []
+        if isinstance(message := row.get("message"), str) and message.strip():
+            soup = BeautifulSoup(message, "html.parser")
+            for line in soup.get_text("\n").splitlines():
+                cleaned = " ".join(line.replace("查看更多", "").split())
+                if cleaned:
+                    lines.append(cleaned)
+        first_line = lines[0] if lines else ""
+        summary = " ".join(lines)
+        if len(summary) > 200:
+            summary = summary[:200] + "…"
+
+        username = row.get("username")
+        name = username.strip() if isinstance(username, str) else ""
+        title = row.get("message_title")
+        title = " ".join(title.split()) if isinstance(title, str) else ""
+        if not title:
+            title = first_line
+        if not title and isinstance(fallback_title := row.get("title"), str):
+            title = " ".join(fallback_title.split())
+        if not title:
+            title = f"{name}的动态" if name else f"酷安动态 {post_id}"
+        if summary == title:
+            summary = ""
+
+        author = None
+        if name:
+            author = Author(
+                name,
+                avatar=self._media(row.get("userAvatar")),
+                source_id=parse_comment_id(row.get("uid")),
+            )
+        pictures: list[object] = [row.get("message_cover"), row.get("pic")]
+        if isinstance(pic_arr := row.get("picArr"), list) and pic_arr:
+            pictures.append(pic_arr[0])
+        cover = next(
+            (media for value in pictures if (media := self._media(value))), None
+        )
+        return Post(
+            platform=self.platform,
+            source_id=post_id,
+            url=f"{_ORIGIN}/feed/{post_id}",
+            title=title,
+            summary=summary,
+            author=author,
+            timestamp=parse_count(row.get("dateline")),
+            cover=ImageContent(cover) if cover else None,
+            contents=None,
+            comment_count=parse_count(row.get("replynum")),
+            like_count=parse_count(row.get("likenum")),
+            share_count=parse_count(row.get("forwardnum")),
+        )
 
     @handle("coolapk.com/feed/", _FEED_URL)
     @handle("coolapk1s.com/feed/", _FEED_URL)
